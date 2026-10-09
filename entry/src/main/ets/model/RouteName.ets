@@ -14,6 +14,15 @@ export const ROUTE_TASK_DETAIL: string = 'TaskDetail';
  */
 export const ROUTE_STATS: string = 'Stats';
 
+/**
+ * 任务搜索与筛选（需求文档 三.3）。与统计页一样**不收任何参数**
+ * （时间窗、关键词、三个筛选维度都是页内状态），压栈时仍会带一个 TaskRouteParam，
+ * 只为让 PageMap 的签名对得上。
+ *
+ * ⚠️ 与统计页唯一的区别：本页**需要 pathStack** —— 结果行要能点进详情页。
+ */
+export const ROUTE_SEARCH: string = 'Search';
+
 /** 跳转参数只带 id，目标页自己去 DAO 查最新数据，避免在栈上传递会过期的对象快照 */
 export class TaskRouteParam {
   taskId: number;

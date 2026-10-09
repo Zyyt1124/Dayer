@@ -6,6 +6,7 @@ import reminderPlanTest from './ReminderPlan.test';
 import taskProgressTest from './TaskProgress.test';
 import taskStatsTest from './TaskStats.test';
 import reviewAdviceTest from './ReviewAdvice.test';
+import taskFilterTest from './TaskFilter.test';
 
 export default function testsuite() {
   timeUtilTest();
@@ -16,4 +17,5 @@ export default function testsuite() {
   taskProgressTest();
   taskStatsTest();
   reviewAdviceTest();
+  taskFilterTest();
 }

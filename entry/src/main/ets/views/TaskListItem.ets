@@ -21,6 +21,14 @@ export struct TaskListItem {
   @Prop completedLate: boolean = false;
   @Prop deviationKind: number = DeviationKind.NO_TIMING_DATA;
   @Prop diffMinutes: number = 0;
+  /**
+   * 备注摘要。**首页不传**（默认空串 ⇒ 那一段整个不渲染，首页那一行逐像素不变），
+   * 只有搜索结果页传 —— 关键词可能是命中备注才搜出来的，行上不给任何提示的话，
+   * 用户会以为这是一条误报。
+   *
+   * 必须 maxLines(1) + 省略号：备注可以很长，不截断会把整行挤变形。
+   */
+  @Prop detail: string = '';
 
   /** 已经结束（完成/未完成）才有必要展示偏差；进行中的任务显示「未记录计时」只是噪音 */
   private isSettled(): boolean {
@@ -53,6 +61,17 @@ export struct TaskListItem {
           .width('100%')
           .textAlign(TextAlign.Start)
           .margin({ bottom: $r('app.float.spacing_small') })
+
+        if (this.detail.length > 0) {
+          Text(this.detail)
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+            .margin({ bottom: $r('app.float.spacing_xsmall') })
+        }
 
         Row() {
           Text(statusText(this.status))

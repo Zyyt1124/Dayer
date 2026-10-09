@@ -19,12 +19,13 @@ import {
 } from '../common/TaskProgress';
 import { applyComplete } from '../common/TaskFlow';
 import { Task, TaskStatus } from '../model/Task';
-import { ROUTE_STATS, ROUTE_TASK_DETAIL, ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
+import { ROUTE_SEARCH, ROUTE_STATS, ROUTE_TASK_DETAIL, ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
 import { TaskDao } from '../data/TaskDao';
 import { TaskListItem } from '../views/TaskListItem';
 import { TaskEditPage } from '../views/TaskEditPage';
 import { TaskDetailPage } from '../views/TaskDetailPage';
 import { StatsPage } from '../views/StatsPage';
+import { SearchPage } from '../views/SearchPage';
 
 const TAG: string = 'Index';
 
@@ -401,6 +402,17 @@ struct Index {
   }
 
   /**
+   * 搜索页。与统计页同理：它**不读任何路由参数**（时间窗、关键词、三个筛选维度
+   * 都是页内状态），传一个 TaskRouteParam 只是为了让 PageMap 的签名对得上。
+   *
+   * 与统计页的差别只有一个：搜索页要往详情页压栈，所以它收 pathStack，
+   * 而统计页连 pathStack 都不收。
+   */
+  private openSearch(): void {
+    this.pathStack.pushPathByName(ROUTE_SEARCH, new TaskRouteParam(0));
+  }
+
+  /**
    * 路由表。每个分支必须只有一个根节点，且**不能给这些自定义组件挂任何属性或事件**
    * （官方 navDestination 文档：否则只会显示空白内容）。
    *
@@ -443,6 +455,14 @@ struct Index {
       // 它不往任何地方压栈，数据由它自己在 onWillShow 里刷新；
       // 反过来首页列表由首页自己的 onPageShow/reload 刷新，两页互不依赖。
       StatsPage()
+    } else if (name === ROUTE_SEARCH) {
+      // 同样不判 instanceof：这一支也不读 param（见 openSearch 的注释）。
+      //
+      // 与统计页唯一的区别：搜索页要往详情页压栈，所以必须拿到 pathStack。
+      // 仍不传 onChanged —— 详情页/编辑页由本 PageMap 构造，它们的 onChanged
+      // 本来就调 this.reload()，与是谁压的栈无关，搜索页自己那条刷新链是自足的
+      // （它靠 onWillShow 自查，见 SearchPage 的注释）。
+      SearchPage({ pathStack: this.pathStack })
     }
   }
 
@@ -531,6 +551,18 @@ struct Index {
         .enabled(this.canGoNextDay())
         .onClick(() => {
           this.goNextDay();
+        })
+
+      // 搜索入口。与统计同理放在标题栏：它是「跨所有日期找一条任务」，跟正在浏览哪一天
+      // 无关 —— 需求文档 三.3 明确要「检索历史/当日任务」，而首页的列表被
+      // selectedDayStart 钉死在一天上，翻日期只能一天一天翻，所以它必须是一个独立页。
+      // 排在统计左边：两个入口都靠右，日期列是 layoutWeight(1)，宽度不够时由日期让位。
+      Text($r('app.string.search_title'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .padding({ left: $r('app.float.spacing_medium'), right: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.openSearch();
         })
 
       // 统计入口。放在标题栏最右侧而不是底部按钮区：底部那两个按钮是「对这一天做什么」，
