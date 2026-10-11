@@ -15,6 +15,7 @@ import {
 } from '../common/TaskStats';
 import { Advice, buildReview, ReviewResult } from '../common/ReviewAdvice';
 import { CoachStats, computeCoachStats } from '../common/CoachStats';
+import { CoachCalibration, computeCoachCalibration } from '../common/CoachCalibration';
 import { adviceChipText, adviceSentence, categoryText, durationText, ratioText } from '../model/TaskConstants';
 import { Task } from '../model/Task';
 import { CoachFeedback } from '../model/CoachFeedback';
@@ -100,11 +101,22 @@ export struct StatsPage {
   @State coachLoaded: boolean = false;
   private coachToken: number = 0;
 
+  /**
+   * 采纳后有没有变准。依据同样是**全部历史**，与页签无关，因此自带令牌。
+   *
+   * 它与 coach 是两张卡、两个门禁：coach 卡「表过态」就显示，本卡要
+   * **≥3 个采纳且已完成且有计时**——混在一起会让采纳率被这个严得多的门禁一起挡掉。
+   */
+  @State calibration: CoachCalibration = new CoachCalibration();
+  @State calibrationLoaded: boolean = false;
+  private calibrationToken: number = 0;
+
   aboutToAppear(): void {
     this.now = Date.now();
     this.reload();
     this.reloadReview();
     this.reloadCoach();
+    this.reloadCalibration();
   }
 
   private reload(): void {
@@ -192,6 +204,42 @@ export struct StatsPage {
   }
 
   /**
+   * 取全量任务与全部表态，算一次「采纳后 vs 不采纳」。
+   *
+   * 区间照 reloadReview 用 statsWindow(now, WINDOW_ALL)，不手写 (0, ...)：
+   * 这样「不采纳时」那一栏与【全部】页签的口径**永远同源**，
+   * 也就必然等于【全部】页签里「估时表现」卡显示的那个中位倍率。
+   *
+   * 两次查询串起来：先任务、后表态。区间是全表（QUERY_IN_RANGE_SQL 没有 LIMIT），
+   * 这是本页第三次全表扫任务 —— 单机个人数据量下可接受，换来的是三张全历史卡
+   * 各自的失败互不牵连（这正是它们分成三个 reload 而不是合成一个的理由）。
+   *
+   * catch 里**刻意不置 calibrationLoaded**，与复盘卡、采纳卡同一条：
+   * 一次查询失败，宁可不显示这张卡，也不要让屏幕对用户说一句假话。
+   */
+  private reloadCalibration(): void {
+    const token: number = ++this.calibrationToken;
+    const range: DayRange = statsWindow(this.now, WINDOW_ALL);
+    TaskDao.queryByRange(range.start, range.end)
+      .then((rows: Task[]) => {
+        return CoachFeedbackDao.queryAll()
+          .then((feedbacks: CoachFeedback[]) => {
+            if (token !== this.calibrationToken) {
+              return;
+            }
+            this.calibration = computeCoachCalibration(feedbacks, rows);
+            this.calibrationLoaded = true;
+          });
+      })
+      .catch((err: BusinessError) => {
+        if (token !== this.calibrationToken) {
+          return;
+        }
+        Logger.error(TAG, `calibration query failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  /**
    * 换窗口。必须重新查库，不能在内存里过滤那批 tasks ——
    * 「哪些任务落在这个窗口里」由 SQL 的 OR 谓词决定（创建于窗口 ∪ 结束于窗口），
    * 而换窗口会把它整个换掉，内存里那份是上一个窗口的结果。
@@ -219,6 +267,28 @@ export struct StatsPage {
       return $r('app.string.stats_not_enough');
     }
     return ratioText(Math.round(item.medianRatio * 10));
+  }
+
+  /**
+   * 上面两个把「原始倍率 × 10 再取整」放在这里做，是因为它们持有的是 ratio；
+   * CoachCalibration 交出来的**本来就是十分位整数**，直接喂 ratioText 即可。
+   *
+   * 两侧的 notReady 分支在渲染路径上其实够不到（卡片门禁已按 adoptedReady 挡住，
+   * 而对照组的样本集包含采纳组，必然也够）—— 但渲染路径不接受「理论上不会发生」
+   * 这种保证，与上面几张卡同一条。
+   */
+  private adoptedRatioText(): Resource {
+    if (!this.calibration.adoptedReady) {
+      return $r('app.string.stats_not_enough');
+    }
+    return ratioText(this.calibration.adoptedTenths);
+  }
+
+  private baselineRatioText(): Resource {
+    if (!this.calibration.baselineReady) {
+      return $r('app.string.stats_not_enough');
+    }
+    return ratioText(this.calibration.baselineTenths);
   }
 
   /** ForEach 的 key。必须由渲染字段派生，否则换窗口后旧行不会被重建 */
@@ -736,6 +806,67 @@ export struct StatsPage {
     .margin({ bottom: $r('app.float.spacing_large') })
   }
 
+  /**
+   * 采纳后的估时表现：并排两个中位倍率，**不下结论**。
+   *
+   * 只给两个数、不写「更准了 / 还没变准」，是因为门槛只有 3 条：凭 3 条数据下结论是过度解读，
+   * 而这个工程最忌讳的就是屏幕上出现一句站不住的话。用户自己看两个数差多少。
+   *
+   * ⚠️ **无参 @Builder** —— 带参会退化成按值传递，状态变了 UI 停在首帧，
+   * 编译器不报错、单测也测不出（TaskDetailPage.MetricColumn 吃过一次）。
+   */
+  @Builder
+  CalibrationCard() {
+    Column() {
+      Text($r('app.string.stats_calibration_title'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Row() {
+        Column() {
+          Text($r('app.string.stats_calibration_adopted'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+          // 采纳用 accent，与采纳卡、进度条同色；对照用 text_primary，不褒贬，只把两栏分开
+          Text(this.adoptedRatioText())
+            .fontSize($r('app.float.font_title'))
+            .fontColor($r('app.color.accent'))
+            .margin({ top: $r('app.float.spacing_xsmall') })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Column() {
+          Text($r('app.string.stats_calibration_baseline'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+          Text(this.baselineRatioText())
+            .fontSize($r('app.float.font_title'))
+            .fontColor($r('app.color.text_primary'))
+            .margin({ top: $r('app.float.spacing_xsmall') })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Text($r('app.string.stats_calibration_basis', this.calibration.adoptedSampleCount))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .margin({ bottom: $r('app.float.spacing_large') })
+  }
+
   @Builder
   EmptyState() {
     Column() {
@@ -789,6 +920,13 @@ export struct StatsPage {
           if (this.coachLoaded && this.coach.totalCount > 0) {
             this.CoachCard()
           }
+
+          // 校准卡同样在 if/else 之外，理由同上。它的门禁比上面那张严得多
+          // （要 ≥3 个采纳且已完成且有计时），所以**必须**是独立的一条 if：
+          // 挂到 coach 那张卡的门禁上，就会把「只表过一次态」的用户的采纳率一起挡掉。
+          if (this.calibrationLoaded && this.calibration.adoptedReady) {
+            this.CalibrationCard()
+          }
         }
         .width('100%')
         .padding($r('app.float.spacing_large'))
@@ -807,6 +945,7 @@ export struct StatsPage {
       this.reload();
       this.reloadReview();
       this.reloadCoach();
+      this.reloadCalibration();
     })
   }
 }

@@ -119,8 +119,12 @@ export function statsWindow(now: number, window: number): DayRange {
  * TIME_ANOMALY（结束早于开始）是系统时间被改，那个差值不是耗时；
  * TOO_SHORT（实测不足 1 分钟）的理由见 TimeUtil 里的长注释 —— 放它进来会把统计
  * 污染成「我一直在高估」（一个 23 秒的误触任务能造出一句「节省 1 小时」）。
+ *
+ * 导出给 CoachCalibration 复用：那个模块也要判「这条任务的实测值能不能拿来做估计」。
+ * 让它 import 这一个函数，而不是把三值判断再抄一遍 —— 抄一遍就是两份口径，
+ * 将来 TimeUtil 加了新的可比 kind 只会改一边。
  */
-function isComparable(kind: DeviationKind): boolean {
+export function isComparable(kind: DeviationKind): boolean {
   return kind === DeviationKind.ACCURATE
     || kind === DeviationKind.OVER
     || kind === DeviationKind.UNDER;

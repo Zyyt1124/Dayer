@@ -525,6 +525,22 @@
       "value": "基于全部 %d 次明确表态。没表态的建议不计入，所以这里的分母是「你表过态的」而不是「系统提示过的」"
     },
     {
+      "name": "stats_calibration_title",
+      "value": "采纳后的估时表现"
+    },
+    {
+      "name": "stats_calibration_adopted",
+      "value": "采纳后"
+    },
+    {
+      "name": "stats_calibration_baseline",
+      "value": "不采纳时"
+    },
+    {
+      "name": "stats_calibration_basis",
+      "value": "基于 %d 个采纳后已完成且有计时的任务"
+    },
+    {
       "name": "stats_accurate",
       "value": "估得准"
     },
