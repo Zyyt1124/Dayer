@@ -1,0 +1,6 @@
+{
+  "name": "libinfer.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "Dayer 端侧推理模块的原生接口"
+}

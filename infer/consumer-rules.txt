@@ -1,0 +1,2 @@
+# 本模块的混淆规则**不向消费方传播**（与 entry 一样，source obfuscation 整体是关掉的）。
+# 文件保留是因为 build-profile.json5 的 release 档引用了它；留空即为「不额外传播任何规则」。

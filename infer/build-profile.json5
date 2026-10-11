@@ -1,0 +1,54 @@
+{
+  "apiType": "stageMode",
+  "buildOption": {
+    // 原生构建的入口。注意它在 buildOption 下，不在 targets 下（官方 Shared Library 模板同此）。
+    "externalNativeOptions": {
+      "path": "./src/main/cpp/CMakeLists.txt",
+      "arguments": "",
+      "cppFlags": "-std=c++17",
+      // 模拟器到底是 arm64-v8a 还是 x86_64 本工程没实测过，给两个覆盖掉。
+      // 若日后只跑一种设备且嫌构建慢，可以收窄到那一个。
+      "abiFilters": [
+        "arm64-v8a",
+        "x86_64"
+      ]
+    },
+    "resOptions": {
+      "copyCodeResource": {
+        "enable": false
+      }
+    }
+  },
+  "buildOptionSet": [
+    {
+      "name": "release",
+      "arkOptions": {
+        "obfuscation": {
+          "ruleOptions": {
+            "enable": false,
+            "files": [
+              "./obfuscation-rules.txt"
+            ]
+          },
+          "consumerFiles": [
+            "./consumer-rules.txt"
+          ]
+        }
+      },
+      "nativeLib": {
+        "debugSymbol": {
+          // release 包剥掉原生符号表，与 entry 的 release 档习惯一致
+          "strip": true,
+          "exclude": []
+        }
+      }
+    },
+  ],
+  // 本模块不做 ohosTest：设备端的「原生 vs ArkTS 逐位对拍」测试放在 entry 的 ohosTest 里
+  // （依赖方是 entry，测试也就该跟着 entry 走）。
+  "targets": [
+    {
+      "name": "default"
+    }
+  ]
+}

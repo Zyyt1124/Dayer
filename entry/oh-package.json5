@@ -5,6 +5,12 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {}
+  "dependencies": {
+    // 端侧推理共享模块（HSP）。入口是 infer/Index.ets 的 biasOf()，
+    // 原生实现在 infer/src/main/cpp/napi_module.cpp。
+    // ⚠️ 只允许从 views/ 调它：common/ 下的模块被本地单测 import，
+    // 而本地单测加载不了 .so（理由见 infer/Index.ets 的头注释）。
+    "infer": "file:../infer"
+  }
 }
 

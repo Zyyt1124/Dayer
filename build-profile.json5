@@ -37,6 +37,20 @@
           ]
         }
       ]
+    },
+    {
+      // 端侧推理共享模块（HSP，NAPI 桥接 C/C++ 算子）。
+      // HSP 不能单独安装，只被 entry 引用；被引用的声明在 entry/oh-package.json5 里。
+      "name": "infer",
+      "srcPath": "./infer",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
     }
   ]
 }

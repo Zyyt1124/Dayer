@@ -2,6 +2,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { showToast } from '../common/Feedback';
 import { Logger } from '../common/Logger';
 import { BiasResult, BiasSample, estimateBias, suggestedMinutes } from '../common/EstimateBias';
+// 端侧推理模块（HSP + NAPI C/C++）。estimateBias 仍要留着 —— 原生不可用时靠它回退。
+import { biasOf, BiasOutcome } from 'infer';
 import { durationText, categoryText, priorityText, ratioText, QUICK_MINUTES } from '../model/TaskConstants';
 import { endOfDay, formatDate } from '../common/TimeUtil';
 import { Task, TaskCategory, TaskPriority, TaskStatus } from '../model/Task';
@@ -118,14 +120,50 @@ export struct TaskEditPage {
       });
   }
 
-  /** 重算建议。分类变了、预估改了、历史回来了，都要走这里 */
+  /**
+   * 重算建议。分类变了、预估改了、历史回来了，都要走这里。
+   *
+   * 走**端侧推理模块**（infer.hsp 的 NAPI C++ 算子）。原生取不到结果时回退到
+   * common/EstimateBias 的 ArkTS 实现 —— 但**必须留日志**：静默回退等于让
+   * 「原生没跑」这件事在屏幕上完全看不出来，正是本工程最忌讳的那类缺陷。
+   *
+   * ⚠️ 这里是全工程**唯一**调用原生算子的地方。别把这条调用挪进 common/ ——
+   * 那边的模块被 entry/src/test 的本地单测 import，而本地单测加载不了 .so，
+   * 挪过去会让那批单测成片红（理由同时写在 infer/Index.ets 的头注释里）。
+   */
   private refreshBias(): void {
-    const result: BiasResult = estimateBias(this.history, this.categoryId);
+    const result: BiasResult = this.biasFromNativeOrFallback();
     this.bias = result;
     this.biasReady = result.ready;
     this.biasSampleCount = result.sampleCount;
     this.biasRatioTenths = Math.round(result.medianRatio * 10);
     this.biasSuggested = suggestedMinutes(this.baseMinutes, result);
+  }
+
+  /**
+   * 先问原生，问不到再回退。
+   *
+   * 历史样本是 BiasSample[]，而原生边界收的是裸数组（infer 是底层模块，
+   * 不允许 import entry 的类型），所以这里拆成三个平行数组递过去。
+   */
+  private biasFromNativeOrFallback(): BiasResult {
+    try {
+      const estimates: number[] = [];
+      const actuals: number[] = [];
+      const categories: number[] = [];
+      for (const sample of this.history) {
+        estimates.push(sample.estimatedMinutes);
+        actuals.push(sample.actualMinutes);
+        categories.push(sample.categoryId);
+      }
+      const outcome: BiasOutcome = biasOf(estimates, actuals, categories, this.categoryId);
+      return new BiasResult(outcome.ready, outcome.sampleCount,
+        outcome.medianRatio, outcome.ratioLow, outcome.ratioHigh);
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.error(TAG, `native infer unavailable, falling back to ArkTS: ${e.code} ${e.message}`);
+      return estimateBias(this.history, this.categoryId);
+    }
   }
 
   private load(): void {

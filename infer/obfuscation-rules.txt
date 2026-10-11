@@ -1,0 +1,8 @@
+# 本模块的混淆规则。与 entry 一样，release 档的 ruleOptions.enable 是 false，
+# 所以这里写什么都不会生效；保留文件是为了与官方 Shared Library 模板同形。
+# 真要开混淆时，注意原生接口名（biasOf）与 .d.ts 必须对得上。
+
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation

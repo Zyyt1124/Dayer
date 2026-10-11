@@ -1,0 +1,16 @@
+{
+  "module": {
+    "name": "infer",
+    // HSP 的模块类型是 "shared"（HAR 是 "har"，HAP 是 "entry"/"feature"）
+    "type": "shared",
+    "description": "$string:shared_desc",
+    "deviceTypes": [
+      "phone"
+    ],
+    "deliveryWithInstall": true
+    // ⚠️ 刻意**不写 pages**：已联网核准（华为官方 HAR→HSP 指导 + 开发者 FAQ），
+    // `pages` 只在 HSP 需要对外暴露可跳转页面时才需要；社区还建议 HSP 里尽量别声明它，
+    // 否则会与宿主 entry 的路由撞车。本模块是纯计算库，一个页面都没有，也不建 main_pages.json。
+    // （官方模板里带 pages 是因为它顺带生成了一个演示页，照抄那部分反而是错的。）
+  }
+}

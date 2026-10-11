@@ -1,0 +1,13 @@
+{
+  "name": "infer",
+  "version": "1.0.0",
+  "description": "Dayer 端侧推理共享模块（HSP）：NAPI 桥接的 C/C++ 算子",
+  "main": "Index.ets",
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+    // 原生 .so 的类型声明（src/main/cpp/types/libinfer）。没有这一条，
+    // entry 侧的 `import ... from 'libinfer.so'` 会找不到类型。
+    "libinfer.so": "file:./src/main/cpp/types/libinfer"
+  }
+}
