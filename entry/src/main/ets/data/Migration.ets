@@ -1,3 +1,4 @@
+import { CREATE_COACH_FEEDBACK_SQL } from './CoachFeedbackSchema';
 import { CREATE_TASK_TABLE_SQL } from './TaskSchema';
 
 /**
@@ -16,7 +17,7 @@ import { CREATE_TASK_TABLE_SQL } from './TaskSchema';
  */
 
 /** 当前表结构版本。**每次改动表结构都要 +1，并在下面 MIGRATIONS 里补一条对应语句。** */
-export const DB_VERSION: number = 1;
+export const DB_VERSION: number = 2;
 
 /** 一条结构变更：把库升到 version 这个版本号时，需要执行的 SQL */
 class MigrationStep {
@@ -36,8 +37,17 @@ class MigrationStep {
  * 因为迁移中途失败时下次启动会整段重跑。见 migrate() 的注释。
  */
 const MIGRATIONS: MigrationStep[] = [
-  // v1：初始结构，唯一的 task 表
-  new MigrationStep(1, CREATE_TASK_TABLE_SQL)
+  // v1：初始结构，task 表
+  new MigrationStep(1, CREATE_TASK_TABLE_SQL),
+  // v2：建议反馈表（用户对「建议预留多久」的采纳 / 驳回表态）
+  //
+  // ⚠️ 这里是**建一张新表**，不是给 task 加一列 —— 这是刻意选的。SQLite 的
+  // `ALTER TABLE ... ADD COLUMN` **没有 IF NOT EXISTS 语法**，加列必然违反上面那条
+  // 「每步自身幂等」的约定；而更坏的是 DbHelper.migrate() 的写法会让它**永久锁死数据库**：
+  // 语句执行成功、版本号回写失败时下次启动整段重跑 → duplicate column → 抛错 → 开不了库。
+  // 建表带 IF NOT EXISTS，重跑天然安全。日后要给表加列，请沿用「新建表 + 数据搬迁」，
+  // **不要**在这个数组里引入 ALTER。
+  new MigrationStep(2, CREATE_COACH_FEEDBACK_SQL)
 ];
 
 /**
@@ -48,7 +58,7 @@ const MIGRATIONS: MigrationStep[] = [
  * - `from > to`：空数组。**降级不执行任何语句，调用方也不要回写版本号** ——
  *   用户装了旧版 App 覆盖新库时，宁可让它跑在「结构比预期新」的库上，
  *   也不能拿旧 SQL 去改坏数据；等装回新版自然恢复；
- * - `from <= 0`：视为「还没有任何结构」，会跑到版本 1 的建表语句。
+ * - `from <= 0`：视为「还没有任何结构」，会从版本 1 一路跑到当前版本（当前是建两张表）。
  *   新装的库和本工程此前没写过版本号的老库都落在这里。
  */
 export function migrationSteps(from: number, to: number): string[] {

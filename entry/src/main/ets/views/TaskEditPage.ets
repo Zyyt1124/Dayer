@@ -7,7 +7,9 @@ import { biasOf, BiasOutcome } from 'infer';
 import { durationText, categoryText, priorityText, ratioText, QUICK_MINUTES } from '../model/TaskConstants';
 import { endOfDay, formatDate } from '../common/TimeUtil';
 import { Task, TaskCategory, TaskPriority, TaskStatus } from '../model/Task';
+import { CoachFeedback, CoachOutcome } from '../model/CoachFeedback';
 import { HISTORY_LIMIT, TaskDao } from '../data/TaskDao';
+import { CoachFeedbackDao } from '../data/CoachFeedbackDao';
 
 const TAG: string = 'TaskEditPage';
 /** 与 resources 里的 error_title_too_long 文案保持一致 */
@@ -96,6 +98,29 @@ export struct TaskEditPage {
   @State biasRatioTenths: number = 10;
   @State biasSuggested: number = 0;
 
+  /**
+   * 用户对当前这条建议的表态：0 未表态 / 1 采纳 / 2 驳回。
+   *
+   * **@State**：两个动作的高亮色要读它，属于渲染依赖。
+   * 未表态**不落库**（见 recordCoachFeedback），所以那个 0 只活在内存里 ——
+   * 库里这一列永远只可能是 1 或 2。
+   */
+  @State coachChoice: number = CoachOutcome.UNSPECIFIED;
+
+  /**
+   * 表态那一刻卡片上显示的建议值，以及那时的分类。
+   *
+   * ⚠️ 必须**当场快照**，不能等保存时再读 biasSuggested：建议会随用户改动预估 / 换分类
+   * 而重算（refreshBias 的那三个调用点），保存时再读会记下一个用户从未见过的数。
+   * 分类也要一起快照 —— 否则「换了分类之后才保存」会落一条 category_id 是新的、
+   * suggested_minutes 却是旧分类算出来的自相矛盾记录。
+   *
+   * 两者都是**普通成员**，与 baseMinutes / appliedSuggestion 同类：只有 persist() 读它们，
+   * 渲染路径一个字都不读，标成 @State 只会误导下一个人以为改它能刷新界面。
+   */
+  private coachSuggestedSnapshot: number = 0;
+  private coachCategorySnapshot: number = -1;
+
   aboutToAppear(): void {
     // 历史与任务本体并行取，谁先回来都不影响另一个
     this.loadHistory();
@@ -166,6 +191,57 @@ export struct TaskEditPage {
     }
   }
 
+  /**
+   * 撤回「已表态」，回到未表态。
+   *
+   * ⚠️ 这是**唯一**的失效入口，挂在三个用户动作点上：手输 onChange、QuickMinutes、
+   * CategoryChips。为什么必须失效：biasSuggested 会随这三处 refreshBias() 重算，
+   * 用户一旦动了其中任何一个，快照就与屏幕上当时显示过的建议不再对应 —— 此时照写
+   * 会落一条 suggested_minutes **从未真正展示过**的脏数据，而且不报错、单测也测不出
+   * （纯 UI 回路，与 appliedSuggestion 注释里那类缺陷同源）。
+   *
+   * ⚠️ **刻意不挂在 refreshBias() 里**：它会被 load() 与 loadHistory() 的迟到回调调用，
+   * 那样一次晚到的历史回调就会把用户刚做出的表态悄悄抹掉。
+   */
+  private resetCoachChoice(): void {
+    this.coachChoice = CoachOutcome.UNSPECIFIED;
+    this.coachSuggestedSnapshot = 0;
+    this.coachCategorySnapshot = -1;
+  }
+
+  /**
+   * 落一条表态记录。**只有表过态才写** —— 用户没表态就没有行，
+   * 表里因此不存在「被忽略了」这种噪音，分母才是干净的。
+   *
+   * 由 persist() 在任务存住**之后**调用：新建任务在 insert 之前根本没有 task_id 可用，
+   * 所以两条路（新建 / 编辑）都延迟到保存时才落库，语义一致。
+   */
+  private recordCoachFeedback(taskId: number, minutes: number): void {
+    if (this.coachChoice === CoachOutcome.UNSPECIFIED) {
+      return;
+    }
+    // 零成本的防御：万一将来新增了一条改动预估或分类的路径却忘了调 resetCoachChoice，
+    // 这里的快照就会与当前建议对不上 —— 那时宁可少记一条，也不要写脏数据。
+    if (this.coachSuggestedSnapshot !== this.biasSuggested
+      || this.coachCategorySnapshot !== this.categoryId) {
+      Logger.warn(TAG, `coach choice dropped: snapshot no longer matches the card`);
+      return;
+    }
+    const fb: CoachFeedback = new CoachFeedback();
+    fb.taskId = taskId;
+    fb.categoryId = this.categoryId;
+    fb.suggestedMinutes = this.coachSuggestedSnapshot;
+    fb.chosenMinutes = minutes;
+    fb.outcome = this.coachChoice;
+    fb.createTime = Date.now();
+    // fire-and-forget，失败**只记日志、绝不弹 toast**：任务本身已经存住了，
+    // 报「保存失败」是一句假话，用户会照着去重录一遍。
+    // 与统计页复盘卡「查询失败宁可整块不显示也不对用户说假话」是同一条理由。
+    CoachFeedbackDao.replace(fb).catch((err: BusinessError) => {
+      Logger.error(TAG, `save coach feedback failed: ${err.code} ${err.message}`);
+    });
+  }
+
   private load(): void {
     TaskDao.queryById(this.taskId)
       .then((task: Task | null) => {
@@ -180,6 +256,8 @@ export struct TaskEditPage {
         this.categoryId = task.categoryId;
         this.detail = task.detail;
         this.deadline = task.deadline;
+        // 刚载入一条既有任务，用户还没对当前这条建议表过态
+        this.resetCoachChoice();
         // 载入的是用户原本填的数，它就是建议的基准
         this.baseMinutes = task.estimatedMinutes;
         this.refreshBias();
@@ -230,6 +308,8 @@ export struct TaskEditPage {
       task.id = this.taskId;
       TaskDao.update(task)
         .then(() => {
+          // 任务已经存住了，此时才有资格把这次表态挂上去
+          this.recordCoachFeedback(this.taskId, minutes);
           this.afterSave();
         })
         .catch((err: BusinessError) => {
@@ -251,6 +331,8 @@ export struct TaskEditPage {
     TaskDao.insert(task)
       .then((rowId: number) => {
         Logger.info(TAG, `created task id=${rowId}`);
+        // 表态要等拿到自增主键才有 task_id 可挂，所以落库只能在这一步之后
+        this.recordCoachFeedback(rowId, minutes);
         this.afterSave();
       })
       .catch((err: BusinessError) => {
@@ -340,7 +422,9 @@ export struct TaskEditPage {
           .margin({ right: $r('app.float.spacing_small') })
           .onClick(() => {
             this.categoryId = item;
-            // 分类一换，参考的历史样本就换成另一批，建议必须跟着变
+            // 分类一换，参考的历史样本就换成另一批，建议必须跟着变；
+            // 针对旧分类那条建议做过的表态也随之作废
+            this.resetCoachChoice();
             this.refreshBias();
           })
       }, (item: number) => `category-${item}`)
@@ -376,6 +460,8 @@ export struct TaskEditPage {
           .onClick(() => {
             this.estimatedText = item.toString();
             this.baseMinutes = item;
+            // 估时换了，之前那次表态针对的建议已经不在了
+            this.resetCoachChoice();
             this.refreshBias();
           })
       }, (item: number) => `quick-${item}`)
@@ -428,8 +514,14 @@ export struct TaskEditPage {
 
           Text($r('app.string.coach_apply'))
             .fontSize($r('app.float.font_caption'))
-            .fontColor($r('app.color.accent'))
+            .fontColor(this.coachChoice === CoachOutcome.ADOPTED
+              ? $r('app.color.accent') : $r('app.color.text_secondary'))
             .onClick(() => {
+              // ⚠️ 表态必须记在下面那个提前 return **之前**：输入框里本来就是建议值时
+              // 不会再触发 onChange，早退会连表态一起跳过 —— 用户「点一下确认采纳」就白点了。
+              this.coachChoice = CoachOutcome.ADOPTED;
+              this.coachSuggestedSnapshot = this.biasSuggested;
+              this.coachCategorySnapshot = this.categoryId;
               // 只改输入框，不动 baseMinutes —— 连点两下得到的还是同一个数
               const applied: string = this.biasSuggested.toString();
               if (applied === this.estimatedText) {
@@ -439,9 +531,32 @@ export struct TaskEditPage {
               this.appliedSuggestion = applied;
               this.estimatedText = applied;
             })
+
+          Text($r('app.string.coach_reject'))
+            .fontSize($r('app.float.font_caption'))
+            .fontColor(this.coachChoice === CoachOutcome.REJECTED
+              ? $r('app.color.accent') : $r('app.color.text_secondary'))
+            .margin({ left: $r('app.float.spacing_large') })
+            .onClick(() => {
+              this.coachChoice = CoachOutcome.REJECTED;
+              this.coachSuggestedSnapshot = this.biasSuggested;
+              this.coachCategorySnapshot = this.categoryId;
+              // 刻意**不动输入框** —— 驳回的含义就是「保留我自己的数」
+            })
         }
         .width('100%')
         .margin({ top: $r('app.float.spacing_xsmall') })
+
+        // 表了态就要看得见。静默记录是本工程最忌讳的那类做法（同「原生没跑必须留日志」）。
+        if (this.coachChoice !== CoachOutcome.UNSPECIFIED) {
+          Text(this.coachChoice === CoachOutcome.ADOPTED
+            ? $r('app.string.coach_adopted_note')
+            : $r('app.string.coach_rejected_note'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.accent'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_small') })
+        }
 
         Text($r('app.string.coach_basis', this.biasSampleCount))
           .fontSize($r('app.float.font_small'))
@@ -522,6 +637,8 @@ export struct TaskEditPage {
                   return;
                 }
                 this.estimatedText = value;
+                // 用户亲手改了估时，针对旧建议做过的那次表态就不再成立了
+                this.resetCoachChoice();
                 // 手打的每一个数都是新的基准，建议随之重算
                 this.baseMinutes = this.parseMinutes();
                 this.refreshBias();

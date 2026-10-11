@@ -55,6 +55,35 @@ export default function migrationTest() {
       }
     });
 
+    it('v1_upgrades_to_exactly_the_feedback_table', 0, () => {
+      // 入参刻意用字面量 (1, 2) 而不是 (1, DB_VERSION)：这是「已装在机器上的 v1 老库」这条
+      // 具体路径，它的结果不随 DB_VERSION 增长而变化，因此这条用例不会变成每次升版都要改的噪音。
+      const steps: string[] = migrationSteps(1, 2);
+      expect(steps.length).assertEqual(1);
+      expect(steps[0].indexOf('CREATE TABLE IF NOT EXISTS') >= 0).assertTrue();
+      expect(steps[0].indexOf('coach_feedback') >= 0).assertTrue();
+      // 只有新表那一步。若建 task 表那句又冒出来，说明 v1 的步骤被重复执行了 ——
+      // 那正是「迁移中途失败后整段重跑」时最危险的情形。
+      expect(steps[0].indexOf('CREATE TABLE IF NOT EXISTS task ') === -1).assertTrue();
+    });
+
+    it('fresh_database_runs_both_table_steps', 0, () => {
+      // 从 0 升上来必须两张表都建，否则新装用户的 coach_feedback 会缺表
+      const steps: string[] = migrationSteps(0, 2);
+      let taskTable: boolean = false;
+      let feedbackTable: boolean = false;
+      for (const sql of steps) {
+        if (sql.indexOf('CREATE TABLE IF NOT EXISTS task ') >= 0) {
+          taskTable = true;
+        }
+        if (sql.indexOf('coach_feedback') >= 0) {
+          feedbackTable = true;
+        }
+      }
+      expect(taskTable).assertTrue();
+      expect(feedbackTable).assertTrue();
+    });
+
     it('db_version_is_a_positive_integer', 0, () => {
       // .d.ts 对 RdbStore.version 明确写着「must be an integer greater than 0」，
       // 写成 0 会在 store.version = DB_VERSION 那一行运行时报 401

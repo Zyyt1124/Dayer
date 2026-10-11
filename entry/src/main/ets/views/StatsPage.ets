@@ -14,9 +14,12 @@ import {
   WINDOW_WEEK
 } from '../common/TaskStats';
 import { Advice, buildReview, ReviewResult } from '../common/ReviewAdvice';
+import { CoachStats, computeCoachStats } from '../common/CoachStats';
 import { adviceChipText, adviceSentence, categoryText, durationText, ratioText } from '../model/TaskConstants';
 import { Task } from '../model/Task';
+import { CoachFeedback } from '../model/CoachFeedback';
 import { TaskDao } from '../data/TaskDao';
+import { CoachFeedbackDao } from '../data/CoachFeedbackDao';
 
 const TAG: string = 'StatsPage';
 
@@ -89,10 +92,19 @@ export struct StatsPage {
   @State reviewLoaded: boolean = false;
   private reviewToken: number = 0;
 
+  /**
+   * 建议采纳情况。与复盘卡同理，依据是**全部历史**、与当前页签无关，
+   * 因此它有自己的查询与令牌，换页签时不重查。
+   */
+  @State coach: CoachStats = new CoachStats();
+  @State coachLoaded: boolean = false;
+  private coachToken: number = 0;
+
   aboutToAppear(): void {
     this.now = Date.now();
     this.reload();
     this.reloadReview();
+    this.reloadCoach();
   }
 
   private reload(): void {
@@ -148,6 +160,34 @@ export struct StatsPage {
         // ⚠️ 刻意**不**置 reviewLoaded。宁可不显示这张卡，也不要因为一次查询失败
         // 就对用户说「记录还太少，多做几条、记得点完成」—— 那是一句假话，
         // 而且他会照着去改自己的行为。与编辑页 BiasCard 的 catch 只记日志同一条理由。
+      });
+  }
+
+  /**
+   * 取全部表态记录，算一次采纳情况。
+   *
+   * 与 reloadReview 一样走全历史（这里干脆没有区间可传：coach_feedback 表本身就是全量），
+   * 也**刻意不**带去重跳过 —— 用户随时可能在编辑页新增一次表态，每次进这一页都必须重查。
+   *
+   * catch 里**刻意不置 coachLoaded**：一次查询失败，宁可不显示这张卡，
+   * 也不要让屏幕对用户说「你还没表过态」—— 那是一句假话。
+   * （与复盘卡同一条理由，见 reloadReview。）
+   */
+  private reloadCoach(): void {
+    const token: number = ++this.coachToken;
+    CoachFeedbackDao.queryAll()
+      .then((rows: CoachFeedback[]) => {
+        if (token !== this.coachToken) {
+          return;
+        }
+        this.coach = computeCoachStats(rows);
+        this.coachLoaded = true;
+      })
+      .catch((err: BusinessError) => {
+        if (token !== this.coachToken) {
+          return;
+        }
+        Logger.error(TAG, `coach feedback query failed: ${err.code} ${err.message}`);
       });
   }
 
@@ -610,6 +650,92 @@ export struct StatsPage {
     .margin({ bottom: $r('app.float.spacing_large') })
   }
 
+  /**
+   * 建议采纳情况（答辩 PPT 页 8 那句「用户可采纳或驳回，驳回本身也被记录」的落点）。
+   *
+   * 依据同样是**全部历史**、与页签无关，理由比复盘卡还硬一层：采纳率刻画的是
+   * 「这个人对建议的信任度」，那是个累积属性，不是某一窗口的属性。
+   * 而编辑页那张建议卡要同类样本 ≥3 条才出现，反馈事件天然稀疏 ——
+   * 挂到「今日」下的话，绝大多数日子会渲染成一片空白，用户永远看不到自己表过态。
+   *
+   * 分母是「用户明确表过态的条数」，不是「系统提示过的条数」：
+   * 没看 / 没理它 与 驳回 是两回事，混进来会把「嫌烦懒得点」算成「不认同建议」。
+   * 底行把这件事写给用户看，免得他把 N 当成提示次数。
+   *
+   * ⚠️ 无参 @Builder（见本文件头注释那条硬规矩）。带参会退化成按值传递，
+   * 卡片永久停在首帧，**编译器不报错、单测也测不出**。
+   */
+  @Builder
+  CoachCard() {
+    Column() {
+      Text($r('app.string.stats_coach_title'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .margin({ bottom: $r('app.float.spacing_small') })
+
+      Text($r('app.string.stats_fraction', this.coach.adoptedCount, this.coach.totalCount))
+        .fontSize($r('app.float.font_title'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Progress({
+        value: this.coach.adoptedCount,
+        // total 为 0 时 Progress 会画不出来。这个分支走不到（build 里已按 totalCount > 0 门禁），
+        // 但渲染路径不接受「理论上不会发生」这种保证，与上面几张卡同一条。
+        total: this.coach.totalCount > 0 ? this.coach.totalCount : 1,
+        type: ProgressType.Linear
+      })
+        .color($r('app.color.accent'))
+        .backgroundColor($r('app.color.tag_background'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_large') })
+
+      Row() {
+        Column() {
+          Text($r('app.string.stats_coach_adopted'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+          // 采纳用 accent（与上面进度条同色），驳回用 text_primary —— 不褒贬，只是把两栏分开
+          Text(countText(this.coach.adoptedCount))
+            .fontSize($r('app.float.font_subtitle'))
+            .fontColor($r('app.color.accent'))
+            .margin({ top: $r('app.float.spacing_xsmall') })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Column() {
+          Text($r('app.string.stats_coach_rejected'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+          Text(countText(this.coach.rejectedCount))
+            .fontSize($r('app.float.font_subtitle'))
+            .fontColor($r('app.color.text_primary'))
+            .margin({ top: $r('app.float.spacing_xsmall') })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Text($r('app.string.stats_coach_basis', this.coach.totalCount))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .margin({ bottom: $r('app.float.spacing_large') })
+  }
+
   @Builder
   EmptyState() {
     Column() {
@@ -653,6 +779,16 @@ export struct StatsPage {
           if (this.reviewLoaded) {
             this.ReviewCard()
           }
+
+          // 采纳卡同理放在 if/else 之外（依据是全历史）。多一个 totalCount > 0：
+          // 一次态都没表过时**整张卡不画**，而不是画一张 0/0。
+          // CategoryCard 已有同样先例（timedCount === 0 整块不画）；ReviewCard 的空态之所以
+          // 要留着，是因为它有条**可行动**的引导文案，而这张卡空的时候没有可教的动作 ——
+          // 摆 0/0 只会给每个新用户的统计页多一块死板。
+          // 教用户「这两个动作会被记录」的时机在编辑页那行确认文案上，那儿比这里更对点。
+          if (this.coachLoaded && this.coach.totalCount > 0) {
+            this.CoachCard()
+          }
         }
         .width('100%')
         .padding($r('app.float.spacing_large'))
@@ -670,6 +806,7 @@ export struct StatsPage {
       this.now = Date.now();
       this.reload();
       this.reloadReview();
+      this.reloadCoach();
     })
   }
 }

@@ -389,6 +389,18 @@
       "value": "基于最近 %d 次已完成且有计时的同类任务"
     },
     {
+      "name": "coach_reject",
+      "value": "驳回"
+    },
+    {
+      "name": "coach_adopted_note",
+      "value": "已记录：采纳这条建议"
+    },
+    {
+      "name": "coach_rejected_note",
+      "value": "已记录：驳回这条建议，仍按你自己的估时"
+    },
+    {
       "name": "label_actual_input",
       "value": "实际用时"
     },
@@ -495,6 +507,22 @@
     {
       "name": "stats_settled",
       "value": "已结算 %d 条"
+    },
+    {
+      "name": "stats_coach_title",
+      "value": "建议采纳情况"
+    },
+    {
+      "name": "stats_coach_adopted",
+      "value": "已采纳"
+    },
+    {
+      "name": "stats_coach_rejected",
+      "value": "已驳回"
+    },
+    {
+      "name": "stats_coach_basis",
+      "value": "基于全部 %d 次明确表态。没表态的建议不计入，所以这里的分母是「你表过态的」而不是「系统提示过的」"
     },
     {
       "name": "stats_accurate",
