@@ -9,6 +9,7 @@ import reviewAdviceTest from './ReviewAdvice.test';
 import taskFilterTest from './TaskFilter.test';
 import coachFeedbackTest from './CoachFeedback.test';
 import coachCalibrationTest from './CoachCalibration.test';
+import estimateTargetTest from './EstimateTarget.test';
 
 export default function testsuite() {
   timeUtilTest();
@@ -22,4 +23,5 @@ export default function testsuite() {
   taskFilterTest();
   coachFeedbackTest();
   coachCalibrationTest();
+  estimateTargetTest();
 }

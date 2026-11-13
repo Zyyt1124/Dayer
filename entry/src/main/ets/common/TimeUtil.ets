@@ -224,3 +224,17 @@ export function formatDate(timestamp: number): string {
   const day: string = String(d.getDate()).padStart(2, '0');
   return `${d.getFullYear()}-${month}-${day}`;
 }
+
+/**
+ * 格式化为 YYYY-MM-DD HH:mm。
+ *
+ * 与 formatDate 同一条理由：不用 toLocaleString()/toLocaleTimeString() ——
+ * 它们依赖设备区域设置，同一条数据在不同设置下文案不同，还可能带上秒或 AM/PM。
+ * 日期部分直接复用 formatDate，补零规则因此全工程只有一份。
+ */
+export function formatDateTime(timestamp: number): string {
+  const d: Date = new Date(timestamp);
+  const hours: string = String(d.getHours()).padStart(2, '0');
+  const minutes: string = String(d.getMinutes()).padStart(2, '0');
+  return `${formatDate(timestamp)} ${hours}:${minutes}`;
+}

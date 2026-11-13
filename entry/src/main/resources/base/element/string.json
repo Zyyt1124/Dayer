@@ -101,6 +101,18 @@
       "value": "你估计这件事要花多久"
     },
     {
+      "name": "estimate_mode_duration",
+      "value": "精准时长"
+    },
+    {
+      "name": "estimate_mode_target",
+      "value": "预计完成时间点"
+    },
+    {
+      "name": "target_not_set",
+      "value": "选择完成时间"
+    },
+    {
       "name": "label_priority",
       "value": "优先级"
     },
@@ -135,6 +147,18 @@
     {
       "name": "error_estimated_invalid",
       "value": "预计耗时要大于 0 分钟"
+    },
+    {
+      "name": "error_target_not_future",
+      "value": "目标时间要晚于现在"
+    },
+    {
+      "name": "error_target_too_far",
+      "value": "目标时间太远，预计耗时最多 %d 小时"
+    },
+    {
+      "name": "error_target_required",
+      "value": "请选择预计完成时间"
     },
     {
       "name": "detail_title",

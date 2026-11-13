@@ -5,7 +5,16 @@ import { BiasResult, BiasSample, estimateBias, suggestedMinutes } from '../commo
 // 端侧推理模块（HSP + NAPI C/C++）。estimateBias 仍要留着 —— 原生不可用时靠它回退。
 import { biasOf, BiasOutcome } from 'infer';
 import { durationText, categoryText, priorityText, ratioText, QUICK_MINUTES } from '../model/TaskConstants';
-import { endOfDay, formatDate } from '../common/TimeUtil';
+import { endOfDay, formatDate, formatDateTime, startOfDay } from '../common/TimeUtil';
+import {
+  EstimateMode,
+  EstimateTargetResult,
+  EstimateTargetStatus,
+  MAX_TARGET_MINUTES,
+  estimateMinutesToTarget,
+  floorToMinute,
+  suggestedTargetTime
+} from '../common/EstimateTarget';
 import { Task, TaskCategory, TaskPriority, TaskStatus } from '../model/Task';
 import { CoachFeedback, CoachOutcome } from '../model/CoachFeedback';
 import { HISTORY_LIMIT, TaskDao } from '../data/TaskDao';
@@ -56,6 +65,25 @@ export struct TaskEditPage {
   @State categoryId: number = TaskCategory.WORK;
   @State detail: string = '';
   @State deadline: number = 0;
+
+  /**
+   * 预计耗时的录入方式。DURATION = 0，与改动前完全一致；TARGET = 1 走「选目标时刻反算」。
+   * @State：两个 chip 的选中态、以及 build() 里走哪一支，都读它。
+   */
+  @State estimateMode: number = EstimateMode.DURATION;
+  /**
+   * 目标完成时刻（毫秒，已对齐整分钟）。0 = 尚未选择。
+   * @State：目标行上的文案读它。**刻意不落库** —— 本片不动 schema，重开任务即回到时长模式。
+   */
+  @State targetAt: number = 0;
+  /**
+   * 由目标时刻反算出的预计耗时。**目标模式下保存写的就是它**，与屏上显示的耗时同源。
+   *
+   * 为什么不在每次 build 里重算：重算要么引入 Date.now()（同一个目标算出的数字会随页面
+   * 停留时间悄悄变小），要么拿 estimatedText 反推（那就失去了「定目标」的意义）。
+   * 存下来 = 用户看到多少就存多少，与 coachSuggestedSnapshot 是同一条原则。
+   */
+  @State targetMinutes: number = 0;
 
   /**
    * 编辑模式下载入的原任务。
@@ -256,6 +284,9 @@ export struct TaskEditPage {
         this.categoryId = task.categoryId;
         this.detail = task.detail;
         this.deadline = task.deadline;
+        // 载入的是库里的估时，任何内存里的目标都不再与它对应
+        // （正常路径下此时 targetAt 还是 0；这里防的是「查询回调晚于用户的一次选择」）
+        this.clearTarget();
         // 刚载入一条既有任务，用户还没对当前这条建议表过态
         this.resetCoachChoice();
         // 载入的是用户原本填的数，它就是建议的基准
@@ -287,7 +318,16 @@ export struct TaskEditPage {
       showToast(this.getUIContext(), $r('app.string.error_title_too_long'));
       return;
     }
-    const minutes: number = this.parseMinutes();
+    // 目标模式下输入框是隐藏的：必须存行上刚显示过的那个数（targetMinutes），
+    // 而不是去解析用户看不见的 estimatedText。
+    const minutes: number = this.estimateMode === EstimateMode.TARGET
+      ? this.targetMinutes
+      : this.parseMinutes();
+    if (this.estimateMode === EstimateMode.TARGET && minutes <= 0) {
+      // 不复用 error_estimated_invalid：屏幕上根本没有输入框，「要大于 0 分钟」对不上用户看到的东西
+      showToast(this.getUIContext(), $r('app.string.error_target_required'));
+      return;
+    }
     if (minutes <= 0) {
       showToast(this.getUIContext(), $r('app.string.error_estimated_invalid'));
       return;
@@ -367,6 +407,105 @@ export struct TaskEditPage {
   }
 
   /**
+   * 目标时刻失效。
+   *
+   * 不变量：targetAt / targetMinutes 非 0 ⇒ 它们与 estimatedText 描述同一个数。
+   * 估时被别的入口改掉却不清理，就会出现「行上写着 18:00，存下去的却是别的分钟」——
+   * 正是本工程最忌讳的静默不一致。
+   */
+  private clearTarget(): void {
+    this.targetAt = 0;
+    this.targetMinutes = 0;
+  }
+
+  /**
+   * 估时变了才清目标。
+   *
+   * 用值比较而不是无条件清：切回精准时长时 TextInput 会带着 estimatedText 重建，
+   * 若框架在重建时回放一次 onChange，无条件清会把刚选好的目标白白抹掉。
+   * 与 appliedSuggestion 用「值」而不是布尔开关是同一个理由 —— 没有状态可卡死。
+   */
+  private invalidateTargetIfEstimateChanged(minutesText: string): void {
+    if (minutesText === this.targetMinutes.toString()) {
+      return;
+    }
+    this.clearTarget();
+  }
+
+  /** 只切视图。目标与估时原样保留：切来切去看一眼不该丢数据 */
+  private switchEstimateMode(mode: number): void {
+    if (this.estimateMode === mode) {
+      return;
+    }
+    this.estimateMode = mode;
+  }
+
+  /**
+   * 选目标完成时刻。
+   *
+   * 用**一个**对话框同时选日期与时刻（showTime + useMilitaryTime），而不是先日期再时刻
+   * 弹两个：SDK 注明 showTime 为 true 时 onDateAccept 返回的 Date 的时分就来自选择器。
+   * 两者都是 @since 10、未废弃，符合 API 15 锁定。
+   */
+  private pickTargetTime(): void {
+    const now: number = Date.now();
+    // 旧目标仍有效就从它改；0 或已过期则从「整分钟(now) + 当前预估」起步 ——
+    // 不改直接确定时算回来正好还是原来的预估（见 suggestedTargetTime 注释）。
+    const selected: Date = this.targetAt > now
+      ? new Date(this.targetAt)
+      : new Date(suggestedTargetTime(now, this.parseMinutes()));
+    try {
+      this.getUIContext().showDatePickerDialog({
+        // 目标必须晚于现在，从今天零点起就够；仍允许选到今天早些时候，
+        // 好让「目标时间要晚于现在」这条提示有真实可触发路径。
+        start: new Date(startOfDay(now)),
+        // 上限刻意放宽：太远的时刻要由 estimateMinutesToTarget 判成 TOO_FAR 并提示，
+        // 而不是让对话框自己把用户拦住 —— 那样用户永远看不到那条文案。
+        end: new Date(2100, 11, 31),
+        selected: selected,
+        showTime: true,
+        // 必须开：否则选择器是 12 小时制 + AM/PM，行上却是 24 小时制的 HH:mm
+        useMilitaryTime: true,
+        onDateAccept: (value: Date) => {
+          // 秒/毫秒可能继承自 selected，一律抹掉，上限边界才是确定的
+          this.applyTargetTime(floorToMinute(value.getTime()));
+        }
+      });
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.error(TAG, `showDatePickerDialog(target) failed: ${e.code} ${e.message}`);
+    }
+  }
+
+  /**
+   * 计算并写入。**这是目标模式下唯一写 estimatedText 的地方。**
+   *
+   * 顺序与 QuickMinutes 一致：estimatedText → baseMinutes → resetCoachChoice → refreshBias。
+   * - baseMinutes 必须跟着变：参考卡在目标模式隐藏，但切回精准时长后它就是基准；
+   * - resetCoachChoice 必须调：估时变了，之前针对旧建议的表态不再成立；
+   * - **绝不碰 appliedSuggestion**：此刻树里没有 TextInput，没有任何 onChange 会来消费它，
+   *   留下的值会变成一个待消费的标记，下次真实输入恰好等于它时会被吞掉（见 80–93 行）。
+   */
+  private applyTargetTime(target: number): void {
+    const result: EstimateTargetResult = estimateMinutesToTarget(target, Date.now());
+    if (result.status !== EstimateTargetStatus.OK) {
+      Logger.warn(TAG, `target rejected: status=${result.status} target=${target}`);
+      // 两种失败都**什么都不写**：只写目标会让行上的时刻与将要保存的分钟数对不上。
+      const message: Resource = result.status === EstimateTargetStatus.TOO_FAR
+        ? $r('app.string.error_target_too_far', MAX_TARGET_MINUTES / 60)
+        : $r('app.string.error_target_not_future');
+      showToast(this.getUIContext(), message);
+      return;
+    }
+    this.targetAt = target;
+    this.targetMinutes = result.minutes;
+    this.estimatedText = result.minutes.toString();
+    this.baseMinutes = result.minutes;
+    this.resetCoachChoice();
+    this.refreshBias();
+  }
+
+  /**
    * 以下是若干 @Builder：直接读 this.* 因而随状态刷新。
    * 带值参数的 @Builder 不会因参数变化而重绘，选中态就会卡住不动 ——
    * 所以只有「文案永不变化」的 FieldLabel 才带参数。
@@ -433,6 +572,75 @@ export struct TaskEditPage {
   }
 
   /**
+   * 预计耗时的录入方式切换。样式与 PriorityChips 完全一致（同一套 accent / tag_background /
+   * radius_tag），用户不必学一种新控件。无参，选中态随 estimateMode 刷新。
+   */
+  @Builder
+  EstimateModeChips() {
+    Row() {
+      Text($r('app.string.estimate_mode_duration'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor(this.estimateMode === EstimateMode.DURATION
+          ? $r('app.color.card_background') : $r('app.color.text_primary'))
+        .backgroundColor(this.estimateMode === EstimateMode.DURATION
+          ? $r('app.color.accent') : $r('app.color.tag_background'))
+        .borderRadius($r('app.float.radius_tag'))
+        .padding({
+          left: $r('app.float.spacing_medium'),
+          right: $r('app.float.spacing_medium'),
+          top: $r('app.float.spacing_small'),
+          bottom: $r('app.float.spacing_small')
+        })
+        .margin({ right: $r('app.float.spacing_small') })
+        .onClick(() => {
+          this.switchEstimateMode(EstimateMode.DURATION);
+        })
+
+      Text($r('app.string.estimate_mode_target'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor(this.estimateMode === EstimateMode.TARGET
+          ? $r('app.color.card_background') : $r('app.color.text_primary'))
+        .backgroundColor(this.estimateMode === EstimateMode.TARGET
+          ? $r('app.color.accent') : $r('app.color.tag_background'))
+        .borderRadius($r('app.float.radius_tag'))
+        .padding({
+          left: $r('app.float.spacing_medium'),
+          right: $r('app.float.spacing_medium'),
+          top: $r('app.float.spacing_small'),
+          bottom: $r('app.float.spacing_small')
+        })
+        .onClick(() => {
+          this.switchEstimateMode(EstimateMode.TARGET);
+        })
+    }
+    .width('100%')
+    .margin({ bottom: $r('app.float.spacing_small') })
+  }
+
+  /**
+   * 目标完成时刻行。样式照抄 DeadlineRow 的「整行可点」，但不带「清除」——
+   * 目标模式下屏幕上只保留三样：模式切换、这一行、算出的耗时。
+   */
+  @Builder
+  TargetTimeRow() {
+    Row() {
+      Text(this.targetAt > 0 ? formatDateTime(this.targetAt) : $r('app.string.target_not_set'))
+        .fontSize($r('app.float.font_body'))
+        .fontColor(this.targetAt > 0 ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+    }
+    .width('100%')
+    .height($r('app.float.height_input'))
+    .padding({ left: $r('app.float.spacing_medium'), right: $r('app.float.spacing_medium') })
+    .backgroundColor($r('app.color.tag_background'))
+    .borderRadius($r('app.float.radius_tag'))
+    .onClick(() => {
+      this.pickTargetTime();
+    })
+  }
+
+  /**
    * 快捷耗时选项。
    * ⚠️ 用 Flex + Wrap 而不是 Row：六个选项（最长的是「1小时30分钟」）在手机宽度下
    * 一行放不下，Row 会把最后一个挤出屏幕且无法触及 —— 实测截图上「2小时」整个看不到。
@@ -459,6 +667,8 @@ export struct TaskEditPage {
           })
           .onClick(() => {
             this.estimatedText = item.toString();
+            // 手选了别的时长，原先按目标时刻算出的数已不代表那个目标
+            this.invalidateTargetIfEstimateChanged(item.toString());
             this.baseMinutes = item;
             // 估时换了，之前那次表态针对的建议已经不在了
             this.resetCoachChoice();
@@ -626,41 +836,64 @@ export struct TaskEditPage {
 
           Column() {
             this.FieldLabel($r('app.string.label_estimated'))
-            TextInput({ text: this.estimatedText, placeholder: $r('app.string.label_estimated_hint') })
-              .type(InputType.Number)
-              .maxLength(4)
-              .height($r('app.float.height_input'))
-              .onChange((value: string) => {
-                if (value === this.appliedSuggestion) {
-                  // 这次回调是上面那次程序化赋值回传的，不是用户手打，不能当作新基准
-                  this.appliedSuggestion = '';
-                  return;
-                }
-                this.estimatedText = value;
-                // 用户亲手改了估时，针对旧建议做过的那次表态就不再成立了
-                this.resetCoachChoice();
-                // 手打的每一个数都是新的基准，建议随之重算
-                this.baseMinutes = this.parseMinutes();
-                this.refreshBias();
-              })
-            this.QuickMinutes()
-            // ⚠️ 这个条件必须读 @State（parseMinutes 读的是 estimatedText），
-            // **不能**写成 `if (this.baseMinutes > 0)`：baseMinutes 是普通成员，
-            // 而 ArkUI 只对「条件里读到的 @State」做依赖追踪。条件读不到任何 @State 时
-            // 这个 if 节点只在首帧求值一次 —— 首帧 baseMinutes 恒为 0，于是参考卡片
-            // **永远不渲染**。实测症状：点「30分钟」后输入框变成 30、下面的换算文字
-            // 也出现了，唯独参考卡片整块不见，编译器不报错。
-            // 两者等价：baseMinutes 与 parseMinutes() 都由同一批事件写入（手输/快捷选项/载入）。
-            if (this.parseMinutes() > 0) {
-              // 把分钟数换算成「1小时30分钟」，用户不用自己心算
-              Text(durationText(this.parseMinutes()))
-                .fontSize($r('app.float.font_caption'))
-                .fontColor($r('app.color.accent'))
-                .width('100%')
-                .margin({ top: $r('app.float.spacing_small') })
+            // 两种录入方式共用这一段；切模式不销毁本 Column，只换下面的分支
+            this.EstimateModeChips()
 
-              // 有基准才谈得上参考。没填预估时不出卡片，表单保持干净
-              this.BiasCard()
+            if (this.estimateMode === EstimateMode.TARGET) {
+              // ⚠️ 条件必须读 @State（estimateMode / targetMinutes），理由同下方原注释：
+              // 普通成员不参与依赖追踪，首帧求值一次就永远定格。
+              this.TargetTimeRow()
+
+              if (this.targetMinutes > 0) {
+                // 刻意不写「距现在约」：数字在选定时刻就固定，这句话几分钟后就是假的
+                Text(durationText(this.targetMinutes))
+                  .fontSize($r('app.float.font_caption'))
+                  .fontColor($r('app.color.accent'))
+                  .width('100%')
+                  .margin({ top: $r('app.float.spacing_small') })
+              }
+            } else {
+              TextInput({ text: this.estimatedText, placeholder: $r('app.string.label_estimated_hint') })
+                .type(InputType.Number)
+                // 上限 MAX_TARGET_MINUTES = 1440，正好 4 位；改上限时同步改这里
+                .maxLength(4)
+                .height($r('app.float.height_input'))
+                .onChange((value: string) => {
+                  if (value === this.appliedSuggestion) {
+                    // 这次回调是上面那次程序化赋值回传的，不是用户手打，不能当作新基准
+                    this.appliedSuggestion = '';
+                    // 「用这个数」也是一次估时变更（值可能真的变了），目标随估时一起失效
+                    this.invalidateTargetIfEstimateChanged(value);
+                    return;
+                  }
+                  this.estimatedText = value;
+                  // 原先按目标时刻算出的数已不代表那个目标
+                  this.invalidateTargetIfEstimateChanged(value);
+                  // 用户亲手改了估时，针对旧建议做过的那次表态就不再成立了
+                  this.resetCoachChoice();
+                  // 手打的每一个数都是新的基准，建议随之重算
+                  this.baseMinutes = this.parseMinutes();
+                  this.refreshBias();
+                })
+              this.QuickMinutes()
+              // ⚠️ 这个条件必须读 @State（parseMinutes 读的是 estimatedText），
+              // **不能**写成 `if (this.baseMinutes > 0)`：baseMinutes 是普通成员，
+              // 而 ArkUI 只对「条件里读到的 @State」做依赖追踪。条件读不到任何 @State 时
+              // 这个 if 节点只在首帧求值一次 —— 首帧 baseMinutes 恒为 0，于是参考卡片
+              // **永远不渲染**。实测症状：点「30分钟」后输入框变成 30、下面的换算文字
+              // 也出现了，唯独参考卡片整块不见，编译器不报错。
+              // 两者等价：baseMinutes 与 parseMinutes() 都由同一批事件写入（手输/快捷选项/载入）。
+              if (this.parseMinutes() > 0) {
+                // 把分钟数换算成「1小时30分钟」，用户不用自己心算
+                Text(durationText(this.parseMinutes()))
+                  .fontSize($r('app.float.font_caption'))
+                  .fontColor($r('app.color.accent'))
+                  .width('100%')
+                  .margin({ top: $r('app.float.spacing_small') })
+
+                // 有基准才谈得上参考。没填预估时不出卡片，表单保持干净
+                this.BiasCard()
+              }
             }
           }
           .width('100%')

@@ -15,7 +15,8 @@ import {
   startOfWeek,
   startOfMonth,
   endOfDay,
-  formatDate
+  formatDate,
+  formatDateTime
 } from '../main/ets/common/TimeUtil';
 
 const MINUTE: number = 60000;
@@ -514,6 +515,31 @@ export default function timeUtilTest() {
       const dayStart: number = new Date(2026, 2, 15, 0, 0, 0, 0).getTime();
       expect(formatDate(dayStart)).assertEqual('2026-03-15');
       expect(formatDate(endOfDay(dayStart))).assertEqual('2026-03-15');
+    });
+
+    // ---- 日期 + 时刻格式化（目标完成时间那行） ----
+
+    it('formatDateTime_pads_hour_and_minute_to_two_digits', 0, () => {
+      // 与 formatDate 同理：'2026-1-5 9:7' 这种不补零的文案会长短不一
+      expect(formatDateTime(new Date(2026, 0, 5, 9, 7, 0).getTime())).assertEqual('2026-01-05 09:07');
+    });
+
+    it('formatDateTime_handles_midnight_and_end_of_day', 0, () => {
+      const dayStart: number = new Date(2026, 2, 15, 0, 0, 0, 0).getTime();
+      expect(formatDateTime(dayStart)).assertEqual('2026-03-15 00:00');
+      // endOfDay 是 23:59:59.999 —— 秒不进位，必须仍是 23:59
+      expect(formatDateTime(endOfDay(dayStart))).assertEqual('2026-03-15 23:59');
+    });
+
+    it('formatDateTime_date_part_agrees_with_formatDate', 0, () => {
+      // 日期部分复用 formatDate，两条路径不能各写各的补零
+      const anchors: number[] = [
+        new Date(2026, 2, 15, 23, 59, 0).getTime(),
+        new Date(2024, 1, 29, 0, 0, 0).getTime()
+      ];
+      for (const anchor of anchors) {
+        expect(formatDateTime(anchor).startsWith(formatDate(anchor))).assertTrue();
+      }
     });
   });
 }
