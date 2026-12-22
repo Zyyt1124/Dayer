@@ -23,8 +23,10 @@ import {
 import { applyAutoStart, applyComplete, isArchiveDue, nextOccurrence } from '../common/TaskFlow';
 import { nextUpcoming, UpcomingInfo, UpcomingKind } from '../common/Upcoming';
 import { timelineTasks } from '../common/Timeline';
+import { computeStats, StatsResult } from '../common/TaskStats';
 import {
   AUTO_ARCHIVE_OPTIONS,
+  HOME_VIEW_BOARD,
   HOME_VIEW_LIST,
   HOME_VIEW_OPTIONS,
   HOME_VIEW_TIMELINE,
@@ -420,6 +422,10 @@ struct Index {
       }
     }
     return out;
+  }
+
+  private boardStats(): StatsResult {
+    return computeStats(this.visibleTasks());
   }
 
   /** 首页「时间轴」展示模式下按时间排好的任务 */
@@ -960,6 +966,84 @@ struct Index {
     .margin({ bottom: $r('app.float.spacing_medium') })
   }
 
+  /** 首页「数据看板」展示模式：把今天这批任务的完成情况/估时表现直接摊在首页 */
+  @Builder
+  HomeBoard() {
+    Column() {
+      Text($r('app.string.board_title'))
+        .fontSize($r('app.float.font_subtitle'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Row() {
+        Column() {
+          Text($r('app.string.stats_done_on_time'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_secondary'))
+          Text(this.boardStats().doneOnTimeCount.toString())
+            .fontSize($r('app.float.font_title'))
+            .fontColor($r('app.color.deviation_under'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Column() {
+          Text($r('app.string.stats_done_late'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_secondary'))
+          Text(this.boardStats().doneLateCount.toString())
+            .fontSize($r('app.float.font_title'))
+            .fontColor($r('app.color.deviation_over'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Column() {
+          Text($r('app.string.stats_unfinished'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_secondary'))
+          Text(this.boardStats().unfinishedCount.toString())
+            .fontSize($r('app.float.font_title'))
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+
+      Row() {
+        Text($r('app.string.board_total_actual'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor($r('app.color.text_secondary'))
+          .layoutWeight(1)
+        Text(durationText(this.boardStats().totalActualMinutes))
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.text_primary'))
+      }
+      .width('100%')
+      .margin({ top: $r('app.float.spacing_medium') })
+
+      Row() {
+        Text($r('app.string.stats_estimation'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor($r('app.color.text_secondary'))
+          .layoutWeight(1)
+        Text($r('app.string.stats_fraction', this.boardStats().accurateCount, this.boardStats().timedCount))
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.text_primary'))
+      }
+      .width('100%')
+      .margin({ top: $r('app.float.spacing_small') })
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .alignItems(HorizontalAlign.Start)
+    .margin({ bottom: $r('app.float.spacing_medium') })
+  }
+
   /** 首页的时间轴展示模式（设置里可切换）：按预计开始时间排，显示时间列与时长 */
   @Builder
   HomeTimeline() {
@@ -1135,6 +1219,8 @@ struct Index {
           this.EmptyState()
         } else if (this.homeView === HOME_VIEW_TIMELINE) {
           this.HomeTimeline()
+        } else if (this.homeView === HOME_VIEW_BOARD) {
+          this.HomeBoard()
         } else {
           List() {
             ForEach(this.visibleTasks(), (task: Task) => {

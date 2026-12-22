@@ -58,6 +58,16 @@ function autoArchiveText(days: number): Resource {
   return $r('app.string.auto_archive_never');
 }
 
+function homeViewText(view: string): Resource {
+  if (view === HOME_VIEW_OPTIONS[1]) {
+    return $r('app.string.home_view_timeline');
+  }
+  if (view === HOME_VIEW_OPTIONS[2]) {
+    return $r('app.string.home_view_board');
+  }
+  return $r('app.string.home_view_list');
+}
+
 function repeatExportText(rule: number): Resource {
   if (rule === RepeatRule.DAILY) {
     return $r('app.string.repeat_daily');
@@ -486,8 +496,7 @@ export struct SettingsPage {
   HomeViewChips() {
     Row() {
       ForEach(HOME_VIEW_OPTIONS, (item: string) => {
-        Text(item === HOME_VIEW_OPTIONS[1] ? $r('app.string.home_view_timeline')
-          : $r('app.string.home_view_list'))
+        Text(homeViewText(item))
           .fontSize($r('app.float.font_caption'))
           .fontColor(this.homeView === item
             ? $r('app.color.card_background') : $r('app.color.text_primary'))

@@ -1291,6 +1291,18 @@
     {
       "name": "home_view_timeline",
       "value": "时间轴"
+    },
+    {
+      "name": "home_view_board",
+      "value": "数据看板"
+    },
+    {
+      "name": "board_title",
+      "value": "今日概览"
+    },
+    {
+      "name": "board_total_actual",
+      "value": "实际耗时合计"
     }
   ]
 }

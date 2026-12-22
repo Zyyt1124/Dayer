@@ -44,7 +44,8 @@ export const REMINDER_LEAD_OPTIONS: number[] = [5, 10, 30];
 
 export const HOME_VIEW_LIST: string = 'list';
 export const HOME_VIEW_TIMELINE: string = 'timeline';
-export const HOME_VIEW_OPTIONS: string[] = [HOME_VIEW_LIST, HOME_VIEW_TIMELINE];
+export const HOME_VIEW_BOARD: string = 'board';
+export const HOME_VIEW_OPTIONS: string[] = [HOME_VIEW_LIST, HOME_VIEW_TIMELINE, HOME_VIEW_BOARD];
 
 export function parseIntOrDefault(raw: string, fallback: number): number {
   if (raw.length === 0) {
