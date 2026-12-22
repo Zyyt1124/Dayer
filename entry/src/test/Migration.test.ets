@@ -48,11 +48,34 @@ export default function migrationTest() {
     });
 
     it('every_step_is_itself_idempotent_sql', 0, () => {
-      // 重跑安全的前提：每步 DDL 自身幂等。当前唯一一步是建表，必须带 IF NOT EXISTS。
+      // 重跑安全的前提：每步 SQL 自身幂等。建表带 IF NOT EXISTS；
+      // 唯一不是建表的一步是内置标签种子，用 INSERT OR IGNORE 同样可重跑。
       const steps: string[] = migrationSteps(0, DB_VERSION);
       for (const sql of steps) {
-        expect(sql.indexOf('IF NOT EXISTS') >= 0).assertTrue();
+        const idempotent: boolean =
+          sql.indexOf('IF NOT EXISTS') >= 0 || sql.indexOf('INSERT OR IGNORE') >= 0;
+        expect(idempotent).assertTrue();
       }
+    });
+
+    it('fresh_database_gets_meta_tag_and_setting_tables', 0, () => {
+      // DB v3–v7 的扩展表必须出现在从 0 升上来的路径里，老库升级同理
+      const steps: string[] = migrationSteps(0, DB_VERSION);
+      const joined: string = steps.join('\n');
+      expect(joined.indexOf('task_meta') >= 0).assertTrue();
+      expect(joined.indexOf('task_tag') >= 0).assertTrue();
+      expect(joined.indexOf('dayer_setting') >= 0).assertTrue();
+      expect(joined.indexOf('CREATE TABLE IF NOT EXISTS tag ') >= 0).assertTrue();
+      expect(joined.indexOf('INSERT OR IGNORE INTO tag') >= 0).assertTrue();
+    });
+
+    it('v2_upgrades_to_exactly_the_extension_steps', 0, () => {
+      // 已经装在机器上的 v2 老库升级不应重复建 task / coach_feedback
+      const steps: string[] = migrationSteps(2, DB_VERSION);
+      const joined: string = steps.join('\n');
+      expect(joined.indexOf('task_meta') >= 0).assertTrue();
+      expect(joined.indexOf('CREATE TABLE IF NOT EXISTS task ') === -1).assertTrue();
+      expect(joined.indexOf('coach_feedback') === -1).assertTrue();
     });
 
     it('v1_upgrades_to_exactly_the_feedback_table', 0, () => {

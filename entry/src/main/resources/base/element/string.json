@@ -655,6 +655,642 @@
     {
       "name": "advice_priority_low",
       "value": "高优先级任务 %d 条只完成了 %d 条，不如其他任务"
+    },
+    {
+      "name": "label_buffer",
+      "value": "缓冲时间"
+    },
+    {
+      "name": "placeholder_buffer",
+      "value": "突发延误预留多少分钟（选填）"
+    },
+    {
+      "name": "label_plan_start",
+      "value": "预计开始时间"
+    },
+    {
+      "name": "plan_start_not_set",
+      "value": "选择开始时间"
+    },
+    {
+      "name": "label_repeat",
+      "value": "重复"
+    },
+    {
+      "name": "repeat_none",
+      "value": "不重复"
+    },
+    {
+      "name": "repeat_daily",
+      "value": "每天"
+    },
+    {
+      "name": "repeat_weekly",
+      "value": "每周"
+    },
+    {
+      "name": "repeat_monthly",
+      "value": "每月"
+    },
+    {
+      "name": "repeat_end_not_set",
+      "value": "永久重复"
+    },
+    {
+      "name": "label_tags",
+      "value": "标签（可多选）"
+    },
+    {
+      "name": "action_manage_tags",
+      "value": "管理标签"
+    },
+    {
+      "name": "placeholder_tag_input",
+      "value": "输入新标签名"
+    },
+    {
+      "name": "action_add_tag",
+      "value": "添加"
+    },
+    {
+      "name": "action_rename_tag",
+      "value": "改名"
+    },
+    {
+      "name": "action_save_tag",
+      "value": "保存修改"
+    },
+    {
+      "name": "action_delete_tag",
+      "value": "删除"
+    },
+    {
+      "name": "tag_builtin_cannot_edit",
+      "value": "内置标签不可改名或删除"
+    },
+    {
+      "name": "error_tag_empty",
+      "value": "标签名不能为空"
+    },
+    {
+      "name": "error_tag_too_long",
+      "value": "标签名不能超过 %d 个字"
+    },
+    {
+      "name": "error_tag_duplicate",
+      "value": "这个标签已经存在"
+    },
+    {
+      "name": "toast_tag_added",
+      "value": "已添加标签"
+    },
+    {
+      "name": "toast_tag_deleted",
+      "value": "已删除标签"
+    },
+    {
+      "name": "toast_draft_restored",
+      "value": "已恢复上次未保存的草稿"
+    },
+    {
+      "name": "badge_pinned",
+      "value": "置顶"
+    },
+    {
+      "name": "badge_starred",
+      "value": "星标"
+    },
+    {
+      "name": "badge_archived",
+      "value": "已归档"
+    },
+    {
+      "name": "action_pin",
+      "value": "置顶"
+    },
+    {
+      "name": "action_unpin",
+      "value": "取消置顶"
+    },
+    {
+      "name": "action_star",
+      "value": "星标"
+    },
+    {
+      "name": "action_unstar",
+      "value": "取消星标"
+    },
+    {
+      "name": "action_archive",
+      "value": "归档"
+    },
+    {
+      "name": "action_unarchive",
+      "value": "取消归档"
+    },
+    {
+      "name": "action_duplicate",
+      "value": "复制任务"
+    },
+    {
+      "name": "toast_task_copied",
+      "value": "已复制为新任务"
+    },
+    {
+      "name": "label_buffer_value",
+      "value": "缓冲"
+    },
+    {
+      "name": "label_plan_start_value",
+      "value": "预计开始"
+    },
+    {
+      "name": "label_repeat_end_value",
+      "value": "重复至"
+    },
+    {
+      "name": "label_procrastinate",
+      "value": "拖延记录"
+    },
+    {
+      "name": "placeholder_procrastinate_reason",
+      "value": "拖延的原因（选填）"
+    },
+    {
+      "name": "label_procrastinate_minutes",
+      "value": "拖延时长（分钟）"
+    },
+    {
+      "name": "action_save_procrastinate",
+      "value": "保存拖延记录"
+    },
+    {
+      "name": "toast_procrastinate_saved",
+      "value": "已保存拖延记录"
+    },
+    {
+      "name": "label_pomodoro",
+      "value": "番茄钟"
+    },
+    {
+      "name": "pomodoro_focus",
+      "value": "专注中 · 第 %d 个"
+    },
+    {
+      "name": "pomodoro_break",
+      "value": "休息中 · 第 %d 个后"
+    },
+    {
+      "name": "pomodoro_remaining",
+      "value": "还剩 %d 分钟"
+    },
+    {
+      "name": "pomodoro_hint",
+      "value": "25 分钟专注 + 5 分钟休息"
+    },
+    {
+      "name": "label_deadline_countdown",
+      "value": "距截止"
+    },
+    {
+      "name": "entry_timeline",
+      "value": "时间轴"
+    },
+    {
+      "name": "entry_batch",
+      "value": "批量"
+    },
+    {
+      "name": "entry_tags",
+      "value": "标签"
+    },
+    {
+      "name": "entry_settings",
+      "value": "设置"
+    },
+    {
+      "name": "timeline_title",
+      "value": "每日时间轴"
+    },
+    {
+      "name": "timeline_empty",
+      "value": "这一天还没有安排任务"
+    },
+    {
+      "name": "timeline_empty_hint",
+      "value": "点下面的按钮给这一天加一个任务，或给它设个预计开始时间"
+    },
+    {
+      "name": "action_new_on_day",
+      "value": "为这一天新建"
+    },
+    {
+      "name": "timeline_unscheduled",
+      "value": "未定时间"
+    },
+    {
+      "name": "timeline_move_up",
+      "value": "上移"
+    },
+    {
+      "name": "timeline_move_down",
+      "value": "下移"
+    },
+    {
+      "name": "action_today",
+      "value": "今天"
+    },
+    {
+      "name": "action_tomorrow",
+      "value": "明天"
+    },
+    {
+      "name": "toast_order_saved",
+      "value": "已调整顺序"
+    },
+    {
+      "name": "batch_title",
+      "value": "批量管理"
+    },
+    {
+      "name": "batch_hint",
+      "value": "点任务选中，再选下面的批量操作"
+    },
+    {
+      "name": "batch_selected",
+      "value": "已选 %d 项"
+    },
+    {
+      "name": "batch_complete",
+      "value": "完成"
+    },
+    {
+      "name": "batch_archive",
+      "value": "归档"
+    },
+    {
+      "name": "batch_pin",
+      "value": "置顶"
+    },
+    {
+      "name": "batch_star",
+      "value": "星标"
+    },
+    {
+      "name": "batch_postpone",
+      "value": "延后1天"
+    },
+    {
+      "name": "batch_add_tag",
+      "value": "加标签"
+    },
+    {
+      "name": "batch_clear",
+      "value": "清空选择"
+    },
+    {
+      "name": "batch_confirm_delete_title",
+      "value": "批量删除"
+    },
+    {
+      "name": "batch_confirm_delete_msg",
+      "value": "删除选中的 %d 个任务？删除后无法恢复"
+    },
+    {
+      "name": "batch_done",
+      "value": "已处理 %d 个任务"
+    },
+    {
+      "name": "batch_failed",
+      "value": "部分任务处理失败"
+    },
+    {
+      "name": "batch_pick_tag",
+      "value": "选择要加的标签"
+    },
+    {
+      "name": "batch_empty",
+      "value": "没有可管理的任务"
+    },
+    {
+      "name": "batch_delete",
+      "value": "删除"
+    },
+    {
+      "name": "settings_title",
+      "value": "设置"
+    },
+    {
+      "name": "settings_section_appearance",
+      "value": "外观"
+    },
+    {
+      "name": "settings_theme",
+      "value": "主题"
+    },
+    {
+      "name": "theme_system",
+      "value": "跟随系统"
+    },
+    {
+      "name": "theme_light",
+      "value": "浅色"
+    },
+    {
+      "name": "theme_dark",
+      "value": "深色"
+    },
+    {
+      "name": "settings_section_defaults",
+      "value": "默认与自动化"
+    },
+    {
+      "name": "settings_default_estimate",
+      "value": "新建任务默认耗时"
+    },
+    {
+      "name": "default_estimate_none",
+      "value": "不预设"
+    },
+    {
+      "name": "settings_auto_start",
+      "value": "到预计开始时间自动开始"
+    },
+    {
+      "name": "settings_auto_archive",
+      "value": "完成后自动归档"
+    },
+    {
+      "name": "auto_archive_never",
+      "value": "永不"
+    },
+    {
+      "name": "auto_archive_same_day",
+      "value": "当日"
+    },
+    {
+      "name": "auto_archive_next_day",
+      "value": "次日"
+    },
+    {
+      "name": "auto_archive_week",
+      "value": "一周后"
+    },
+    {
+      "name": "settings_reminder_lead",
+      "value": "开始前提醒提前量"
+    },
+    {
+      "name": "reminder_lead_minutes",
+      "value": "%d 分钟前"
+    },
+    {
+      "name": "settings_section_data",
+      "value": "数据与备份"
+    },
+    {
+      "name": "action_export_csv",
+      "value": "导出任务表（CSV）"
+    },
+    {
+      "name": "toast_export_ok",
+      "value": "已导出"
+    },
+    {
+      "name": "toast_export_failed",
+      "value": "导出失败"
+    },
+    {
+      "name": "toast_export_empty",
+      "value": "没有可导出的任务"
+    },
+    {
+      "name": "settings_section_security",
+      "value": "应用锁"
+    },
+    {
+      "name": "settings_lock_set",
+      "value": "设置解锁密码"
+    },
+    {
+      "name": "settings_lock_clear",
+      "value": "清除应用锁"
+    },
+    {
+      "name": "placeholder_lock_input",
+      "value": "输入 4-6 位数字密码"
+    },
+    {
+      "name": "error_lock_invalid",
+      "value": "密码需为 4-6 位数字"
+    },
+    {
+      "name": "toast_lock_set",
+      "value": "已设置应用锁"
+    },
+    {
+      "name": "toast_lock_cleared",
+      "value": "已清除应用锁"
+    },
+    {
+      "name": "lock_title",
+      "value": "Dayer 已锁定"
+    },
+    {
+      "name": "lock_hint",
+      "value": "输入密码解锁"
+    },
+    {
+      "name": "action_unlock",
+      "value": "解锁"
+    },
+    {
+      "name": "toast_lock_wrong",
+      "value": "密码不对"
+    },
+    {
+      "name": "toast_lock_on",
+      "value": "已开启应用锁"
+    },
+    {
+      "name": "action_lock_now",
+      "value": "立即锁定"
+    },
+    {
+      "name": "reminder_upcoming_title",
+      "value": "即将开始"
+    },
+    {
+      "name": "reminder_starts_in",
+      "value": "分钟后开始"
+    },
+    {
+      "name": "reminder_due_soon",
+      "value": "即将截止"
+    },
+    {
+      "name": "reminder_due_in",
+      "value": "后截止"
+    },
+    {
+      "name": "reminder_no_upcoming",
+      "value": ""
+    },
+    {
+      "name": "stats_achievements",
+      "value": "我的成就"
+    },
+    {
+      "name": "ach_first_task",
+      "value": "第一步：完成第 1 个任务"
+    },
+    {
+      "name": "ach_ten_tasks",
+      "value": "完成 10 个任务"
+    },
+    {
+      "name": "ach_streak_3",
+      "value": "连续 3 天完成"
+    },
+    {
+      "name": "ach_streak_7",
+      "value": "连续 7 天完成"
+    },
+    {
+      "name": "ach_accurate_5",
+      "value": "5 次估时基本吻合"
+    },
+    {
+      "name": "ach_timing_10",
+      "value": "完整计时 10 次"
+    },
+    {
+      "name": "ach_punctual_5",
+      "value": "5 次按期完成"
+    },
+    {
+      "name": "ach_progress",
+      "value": "%d / %d"
+    },
+    {
+      "name": "ach_unlocked",
+      "value": "已解锁"
+    },
+    {
+      "name": "ach_locked",
+      "value": "未解锁"
+    },
+    {
+      "name": "filter_range_tomorrow",
+      "value": "明日"
+    },
+    {
+      "name": "filter_range_custom",
+      "value": "自定义日期"
+    },
+    {
+      "name": "dialog_delete_tag_title",
+      "value": "删除标签"
+    },
+    {
+      "name": "dialog_delete_tag_message",
+      "value": "删除后，绑定过它的任务不再显示这个标签。确定删除吗？"
+    },
+    {
+      "name": "label_tags_value",
+      "value": "标签"
+    },
+    {
+      "name": "settings_auto_start_on",
+      "value": "已开启：到预计开始时间自动开始"
+    },
+    {
+      "name": "settings_auto_start_off",
+      "value": "已关闭自动开始"
+    },
+    {
+      "name": "repeat_display_none",
+      "value": "不重复"
+    },
+    {
+      "name": "repeat_display_end",
+      "value": "至 %s"
+    },
+    {
+      "name": "copy_suffix",
+      "value": "（副本）"
+    },
+    {
+      "name": "toast_archived",
+      "value": "已归档"
+    },
+    {
+      "name": "toast_unarchived",
+      "value": "已取消归档"
+    },
+    {
+      "name": "common_on",
+      "value": "开启"
+    },
+    {
+      "name": "common_off",
+      "value": "关闭"
+    },
+    {
+      "name": "csv_header",
+      "value": "标题,状态,优先级,分类,预计耗时(分钟),缓冲(分钟),实际耗时(分钟),偏差(分钟),创建时间,预计开始时间,截止时间,偏差原因,重复"
+    },
+    {
+      "name": "csv_repeat_none",
+      "value": "不重复"
+    },
+    {
+      "name": "toast_export_done",
+      "value": "已导出"
+    },
+    {
+      "name": "backup_export",
+      "value": "导出备份"
+    },
+    {
+      "name": "backup_restore",
+      "value": "从备份恢复"
+    },
+    {
+      "name": "backup_done",
+      "value": "备份已保存"
+    },
+    {
+      "name": "backup_restored",
+      "value": "已恢复 %d 个任务"
+    },
+    {
+      "name": "backup_failed",
+      "value": "备份失败"
+    },
+    {
+      "name": "backup_bad_file",
+      "value": "备份文件格式不对"
+    },
+    {
+      "name": "action_lock_toggle",
+      "value": "应用锁"
+    },
+    {
+      "name": "filter_starred_only",
+      "value": "只看星标"
+    },
+    {
+      "name": "settings_home_view",
+      "value": "首页展示内容"
+    },
+    {
+      "name": "home_view_list",
+      "value": "任务列表"
+    },
+    {
+      "name": "home_view_timeline",
+      "value": "时间轴"
     }
   ]
 }

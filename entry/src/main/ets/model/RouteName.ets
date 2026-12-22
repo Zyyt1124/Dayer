@@ -22,6 +22,14 @@ export const ROUTE_STATS: string = 'Stats';
  * ⚠️ 与统计页唯一的区别：本页**需要 pathStack** —— 结果行要能点进详情页。
  */
 export const ROUTE_SEARCH: string = 'Search';
+/** 每日时间轴 / 明日规划（收 pathStack，用来压新建/详情页） */
+export const ROUTE_TIMELINE: string = 'Timeline';
+/** 批量管理 */
+export const ROUTE_BATCH: string = 'Batch';
+/** 标签管理 */
+export const ROUTE_TAGS: string = 'TagManage';
+/** 设置 */
+export const ROUTE_SETTINGS: string = 'Settings';
 
 /** 跳转参数只带 id，目标页自己去 DAO 查最新数据，避免在栈上传递会过期的对象快照 */
 export class TaskRouteParam {

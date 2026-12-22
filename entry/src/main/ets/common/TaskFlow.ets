@@ -1,5 +1,5 @@
-import { Task, TaskStatus } from '../model/Task';
-import { MS_PER_MINUTE } from './TimeUtil';
+import { RepeatRule, Task, TaskStatus } from '../model/Task';
+import { MS_PER_MINUTE, shiftDays } from './TimeUtil';
 
 /**
  * 任务状态流转的守卫逻辑。
@@ -152,4 +152,134 @@ export function applyRestartTiming(task: Task, now: number): boolean {
   task.actualStartTime = now;
   task.actualEndTime = 0;
   return true;
+}
+
+
+// ===================== 自动开始 / 重复任务 / 归档 / 批量延后 =====================
+
+/** 自动归档计时用的「一天」：按固定 24 小时算即可，这里只是判断是否到期，不是日历日 */
+const ARCHIVE_DAY_MS: number = 86400000;
+
+/**
+ * 自动开始（需求 一.2）：到了「预计开始时间」就把待开始的任务切成进行中。
+ *
+ * 起点取 planStartTime 而不是 now —— 用户设的「预计开始时间」就是这件事开始的那一刻，
+ * 从那一刻起就该计时；应用晚几分钟打开也不该把这几分钟吞掉。
+ * 只对「待开始 + 设置过预计开始时间 + 当前已不早于该时刻」生效；返回是否真的改动了。
+ */
+export function applyAutoStart(task: Task, now: number): boolean {
+  if (task.status !== TaskStatus.NOT_STARTED) {
+    return false;
+  }
+  if (task.planStartTime <= 0 || now < task.planStartTime) {
+    return false;
+  }
+  if (task.actualStartTime > 0) {
+    return false;
+  }
+  task.actualStartTime = task.planStartTime;
+  task.actualEndTime = 0;
+  task.status = TaskStatus.IN_PROGRESS;
+  return true;
+}
+
+/** 按重复规则把某个锚点时间往后推一个周期（按日历运算，保留钟面时刻） */
+function shiftAnchorByRule(anchor: number, rule: number): number {
+  const d: Date = new Date(anchor);
+  if (rule === RepeatRule.DAILY) {
+    d.setDate(d.getDate() + 1);
+  } else if (rule === RepeatRule.WEEKLY) {
+    d.setDate(d.getDate() + 7);
+  } else if (rule === RepeatRule.MONTHLY) {
+    // 先挪到 1 号再换月，避免 1 月 31 日 +1 月变成 3 月 3 日；日期夹到目标月最后一天
+    const day: number = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + 1);
+    const lastDay: number = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, lastDay));
+  }
+  return d.getTime();
+}
+
+/**
+ * 重复任务的下一次实例（需求 三.2）。非重复规则或已过重复截止日期时返回 null。
+ *
+ * 锚点优先级：planStartTime > deadline > createTime。新实例的 createTime 是 now
+ * （创建发生在完成这一刻），预计开始/截止时间整体平移一个周期。
+ * 若锚点已经是很久以前（比如逾期很久才完成），会一直往后推到第一个不晚于 now 之后
+ * 的周期，避免刚生成一条「预计开始时间在过去」的僵尸任务。
+ * 标签由调用方用 TagDao.copyTaskTags 复制（本函数不依赖 @kit，不能碰 DAO）。
+ */
+export function nextOccurrence(task: Task, now: number): Task | null {
+  if (task.repeatRule !== RepeatRule.DAILY && task.repeatRule !== RepeatRule.WEEKLY
+    && task.repeatRule !== RepeatRule.MONTHLY) {
+    return null;
+  }
+  const anchor: number = task.planStartTime > 0 ? task.planStartTime
+    : (task.deadline > 0 ? task.deadline : task.createTime);
+  if (anchor <= 0) {
+    return null;
+  }
+  let nextAnchor: number = shiftAnchorByRule(anchor, task.repeatRule);
+  let guard: number = 0;
+  while (nextAnchor <= now && guard < 1000) {
+    nextAnchor = shiftAnchorByRule(nextAnchor, task.repeatRule);
+    guard++;
+  }
+  if (task.repeatEnd > 0 && nextAnchor > task.repeatEnd) {
+    return null;
+  }
+  const delta: number = nextAnchor - anchor;
+
+  const next: Task = new Task();
+  next.title = task.title;
+  next.detail = task.detail;
+  next.estimatedMinutes = task.estimatedMinutes;
+  next.priority = task.priority;
+  next.categoryId = task.categoryId;
+  next.status = TaskStatus.NOT_STARTED;
+  next.createTime = now;
+  next.planStartTime = task.planStartTime > 0 ? task.planStartTime + delta : 0;
+  next.deadline = task.deadline > 0 ? task.deadline + delta : 0;
+  next.bufferMinutes = task.bufferMinutes;
+  next.repeatRule = task.repeatRule;
+  next.repeatEnd = task.repeatEnd;
+  return next;
+}
+
+/**
+ * 自动归档判定（需求 四.3 / 五.2）：已完成或未完成的任务，结束时间过去 days 天后到期。
+ * days < 0 表示「不自动归档」。已归档的、未结束的、没有结束时间戳的都返回 false。
+ */
+export function isArchiveDue(task: Task, now: number, days: number): boolean {
+  if (days < 0 || task.archived) {
+    return false;
+  }
+  if (!isSettled(task)) {
+    return false;
+  }
+  if (task.actualEndTime <= 0) {
+    return false;
+  }
+  return now >= task.actualEndTime + days * ARCHIVE_DAY_MS;
+}
+
+/**
+ * 批量延后：把截止时间（没有则预计开始时间）按日历天往后推。
+ * 两者都没设置时无事可做，返回 false。
+ */
+export function applyPostponeDays(task: Task, days: number): boolean {
+  if (!Number.isInteger(days) || days <= 0) {
+    return false;
+  }
+  let changed: boolean = false;
+  if (task.deadline > 0) {
+    task.deadline = shiftDays(task.deadline, days);
+    changed = true;
+  }
+  if (task.planStartTime > 0) {
+    task.planStartTime = shiftDays(task.planStartTime, days);
+    changed = true;
+  }
+  return changed;
 }

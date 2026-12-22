@@ -9,7 +9,9 @@ import {
   searchWindow,
   SEARCH_7D,
   SEARCH_ALL,
+  SEARCH_CUSTOM,
   SEARCH_TODAY,
+  SEARCH_TOMORROW,
   TaskFilter
 } from '../main/ets/common/TaskFilter';
 import { DayRange, startOfWeek } from '../main/ets/common/TimeUtil';
@@ -354,6 +356,52 @@ export default function taskFilterTest() {
       expect(activeFilterCount(filter, SEARCH_TODAY)).assertEqual(2);
       filter.keyword = '';
       expect(activeFilterCount(filter, SEARCH_ALL)).assertEqual(0);
+    });
+
+    // ---- 新增的时间窗：明日 / 自定义日期 ----
+
+    it('searchWindow_tomorrow_is_the_next_calendar_day', 0, () => {
+      const range: DayRange = searchWindow(WEDNESDAY, SEARCH_TOMORROW);
+      expect(range.start).assertEqual(new Date(2026, 5, 11, 0, 0, 0).getTime());
+      expect(range.end).assertEqual(new Date(2026, 5, 12, 0, 0, 0).getTime());
+    });
+
+    it('searchWindow_custom_uses_the_supplied_day_start', 0, () => {
+      const day: number = new Date(2026, 5, 3, 0, 0, 0).getTime();
+      const range: DayRange = searchWindow(WEDNESDAY, SEARCH_CUSTOM, day);
+      expect(range.start).assertEqual(day);
+      expect(range.end).assertEqual(new Date(2026, 5, 4, 0, 0, 0).getTime());
+    });
+
+    it('searchWindow_custom_without_a_date_falls_back_to_all', 0, () => {
+      const range: DayRange = searchWindow(WEDNESDAY, SEARCH_CUSTOM, 0);
+      const all: DayRange = searchWindow(WEDNESDAY, SEARCH_ALL);
+      expect(range.start).assertEqual(all.start);
+      expect(range.end).assertEqual(all.end);
+    });
+
+    // ---- 星标筛选 ----
+
+    it('starredOnly_keeps_only_starred_tasks', 0, () => {
+      const a: Task = makeTask('星标任务', '', TaskStatus.NOT_STARTED, TaskPriority.MEDIUM, TaskCategory.WORK);
+      a.starred = true;
+      const b: Task = makeTask('普通任务', '', TaskStatus.NOT_STARTED, TaskPriority.MEDIUM, TaskCategory.WORK);
+      const filter: TaskFilter = new TaskFilter('', FILTER_ANY, FILTER_ANY, FILTER_ANY, true);
+      const out: Task[] = filterTasks([a, b], filter);
+      expect(out.length).assertEqual(1);
+      expect(out[0].title).assertEqual('星标任务');
+    });
+
+    it('starredOnly_participates_in_filter_active_and_count', 0, () => {
+      const filter: TaskFilter = new TaskFilter('', FILTER_ANY, FILTER_ANY, FILTER_ANY, true);
+      expect(isFilterActive(filter)).assertTrue();
+      expect(activeFilterCount(filter, SEARCH_ALL)).assertEqual(1);
+      expect(activeFilterCount(filter, SEARCH_TODAY)).assertEqual(2);
+    });
+
+    it('default_filter_does_not_filter_by_star', 0, () => {
+      const plain: Task = makeTask('普通任务', '', TaskStatus.NOT_STARTED, TaskPriority.MEDIUM, TaskCategory.WORK);
+      expect(matchTask(plain, new TaskFilter())).assertTrue();
     });
   });
 }

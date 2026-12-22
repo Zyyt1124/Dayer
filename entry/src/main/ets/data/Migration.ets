@@ -1,4 +1,7 @@
 import { CREATE_COACH_FEEDBACK_SQL } from './CoachFeedbackSchema';
+import { CREATE_SETTING_SQL } from './SettingsSchema';
+import { CREATE_TAG_SQL, CREATE_TASK_TAG_SQL, SEED_BUILTIN_TAGS_SQL } from './TagSchema';
+import { CREATE_TASK_META_SQL } from './TaskMetaSchema';
 import { CREATE_TASK_TABLE_SQL } from './TaskSchema';
 
 /**
@@ -17,7 +20,7 @@ import { CREATE_TASK_TABLE_SQL } from './TaskSchema';
  */
 
 /** 当前表结构版本。**每次改动表结构都要 +1，并在下面 MIGRATIONS 里补一条对应语句。** */
-export const DB_VERSION: number = 2;
+export const DB_VERSION: number = 7;
 
 /** 一条结构变更：把库升到 version 这个版本号时，需要执行的 SQL */
 class MigrationStep {
@@ -47,7 +50,17 @@ const MIGRATIONS: MigrationStep[] = [
   // 语句执行成功、版本号回写失败时下次启动整段重跑 → duplicate column → 抛错 → 开不了库。
   // 建表带 IF NOT EXISTS，重跑天然安全。日后要给表加列，请沿用「新建表 + 数据搬迁」，
   // **不要**在这个数组里引入 ALTER。
-  new MigrationStep(2, CREATE_COACH_FEEDBACK_SQL)
+  new MigrationStep(2, CREATE_COACH_FEEDBACK_SQL),
+  // v3：任务扩展表（缓冲时间 / 置顶 / 星标 / 归档 / 重复 / 拖延记录 / 时间轴排序）
+  new MigrationStep(3, CREATE_TASK_META_SQL),
+  // v4：标签表（内置五个 + 自定义）
+  new MigrationStep(4, CREATE_TAG_SQL),
+  // v5：任务与标签的多对多绑定
+  new MigrationStep(5, CREATE_TASK_TAG_SQL),
+  // v6：键值设置表（主题 / 默认耗时 / 自动开始 / 自动归档 / 草稿 / 锁屏口令）
+  new MigrationStep(6, CREATE_SETTING_SQL),
+  // v7：内置五个标签的种子行（INSERT OR IGNORE 自身幂等）
+  new MigrationStep(7, SEED_BUILTIN_TAGS_SQL)
 ];
 
 /**

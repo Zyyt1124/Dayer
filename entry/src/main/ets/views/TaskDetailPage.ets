@@ -1,20 +1,44 @@
 import { BusinessError } from '@kit.BasicServicesKit';
 import { confirmDialog, showToast } from '../common/Feedback';
 import { Logger } from '../common/Logger';
-import { calcDeviation, DeviationKind, DeviationResult, formatDate } from '../common/TimeUtil';
+import { calcDeviation, DeviationKind, DeviationResult, formatDate, formatDateTime } from '../common/TimeUtil';
 import {
   calcProgress,
   LIVE_TICK_MS,
   ProgressResult,
   ProgressStage
 } from '../common/TaskProgress';
-import { applyComplete, applyMarkUnfinished, applyRestartTiming, applySetActualDuration, applyStart, applyUndoComplete } from '../common/TaskFlow';
+import {
+  applyComplete,
+  applyMarkUnfinished,
+  applyRestartTiming,
+  applySetActualDuration,
+  applyStart,
+  applyUndoComplete,
+  nextOccurrence
+} from '../common/TaskFlow';
+import { pomodoroAt, PomodoroPhase, PomodoroState } from '../common/Pomodoro';
 import { deviationColor, deviationLabelText, durationText, statusText, QUICK_MINUTES } from '../model/TaskConstants';
-import { Task, TaskStatus } from '../model/Task';
+import { RepeatRule, Task, TaskStatus } from '../model/Task';
+import { Tag } from '../model/Tag';
+import { TagDao } from '../data/TagDao';
 import { ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
 import { TaskDao } from '../data/TaskDao';
 
 const TAG: string = 'TaskDetailPage';
+
+function repeatLabelText(rule: number): Resource {
+  if (rule === RepeatRule.DAILY) {
+    return $r('app.string.repeat_daily');
+  }
+  if (rule === RepeatRule.WEEKLY) {
+    return $r('app.string.repeat_weekly');
+  }
+  if (rule === RepeatRule.MONTHLY) {
+    return $r('app.string.repeat_monthly');
+  }
+  return $r('app.string.repeat_display_none');
+}
 
 /**
  * 任务详情页：状态流转 + 预估/实际/偏差对照。
@@ -47,6 +71,19 @@ export struct TaskDetailPage {
   @State reasonDirty: boolean = false;
   /** 补记实际用时的输入框原始文本，保存时才解析 */
   @State actualMinutesText: string = '';
+  @State bufferMinutes: number = 0;
+  @State deadline: number = 0;
+  @State planStartTime: number = 0;
+  @State repeatRule: number = RepeatRule.NONE;
+  @State repeatEnd: number = 0;
+  @State pinned: boolean = false;
+  @State starred: boolean = false;
+  @State archived: boolean = false;
+  /** 标签名摘要（用「、」连接）；没有标签为空串 */
+  @State tagSummary: string = '';
+  @State procrastinateMinutesText: string = '';
+  @State procrastinateReason: string = '';
+  @State pomodoroOn: boolean = false;
 
   /**
    * 实时钟。正在计时的任务「实际耗时」是「到现在为止」，必须由它驱动。
@@ -140,6 +177,7 @@ export struct TaskDetailPage {
         }
         this.task = task;
         this.syncFromTask();
+        this.loadTagSummary();
         // 从库里读回的状态才是真的：可能这次进来它已经是「已完成」了
         this.syncLiveTick();
       })
@@ -165,6 +203,44 @@ export struct TaskDetailPage {
     this.actualMinutesText = this.hasDeviationNumber()
       ? this.deviation().actualMinutes.toString()
       : '';
+    this.bufferMinutes = this.task.bufferMinutes;
+    this.deadline = this.task.deadline;
+    this.planStartTime = this.task.planStartTime;
+    this.repeatRule = this.task.repeatRule;
+    this.repeatEnd = this.task.repeatEnd;
+    this.pinned = this.task.pinned;
+    this.starred = this.task.starred;
+    this.archived = this.task.archived;
+    this.procrastinateMinutesText = this.task.procrastinateMinutes > 0
+      ? this.task.procrastinateMinutes.toString() : '';
+    this.procrastinateReason = this.task.procrastinateReason;
+  }
+
+  /** 读取这个任务的标签并拼成摘要（内置标签的库内名字就是中文，直接可用） */
+  private loadTagSummary(): void {
+    TagDao.getTaskTagIds(this.taskId)
+      .then((ids: number[]) => {
+        if (ids.length === 0) {
+          this.tagSummary = '';
+          return;
+        }
+        TagDao.listTags()
+          .then((tags: Tag[]) => {
+            const names: string[] = [];
+            for (const tag of tags) {
+              if (ids.indexOf(tag.id) >= 0) {
+                names.push(tag.name);
+              }
+            }
+            this.tagSummary = names.join('、');
+          })
+          .catch((err: BusinessError) => {
+            Logger.warn(TAG, `listTags failed: ${err.code} ${err.message}`);
+          });
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `loadTagSummary failed: ${err.code} ${err.message}`);
+      });
   }
 
   private deviation(): DeviationResult {
@@ -266,18 +342,50 @@ export struct TaskDetailPage {
     return this.status === TaskStatus.COMPLETED || this.status === TaskStatus.UNFINISHED;
   }
 
-  private persist(): void {
+  private persist(nextTask: Task | null = null): void {
+    const sourceId: number = this.task.id;
     TaskDao.update(this.task)
       .then(() => {
         this.syncFromTask();
         // 完成之后表就该停了，别让一个已经结束的任务继续每 30 秒重算一次
         this.syncLiveTick();
         this.onChanged();
+        if (nextTask !== null) {
+          this.createNextOccurrence(nextTask, sourceId);
+        }
       })
       .catch((err: BusinessError) => {
         Logger.error(TAG, `update task ${this.taskId} failed: ${err.code} ${err.message}`);
         showToast(this.getUIContext(), $r('app.string.toast_save_failed'));
       });
+  }
+
+  /** 重复任务完成后自动生成下一次实例，并复制标签绑定 */
+  private createNextOccurrence(nextTask: Task, sourceId: number): void {
+    TaskDao.insert(nextTask)
+      .then((rowId: number) => {
+        TagDao.copyTaskTags(sourceId, rowId).catch((err: BusinessError) => {
+          Logger.warn(TAG, `copy tags to next occurrence failed: ${err.code} ${err.message}`);
+        });
+        this.onChanged();
+      })
+      .catch((err: BusinessError) => {
+        Logger.error(TAG, `insert next occurrence failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  private resolveString(res: Resource): string {
+    try {
+      const ctx = this.getUIContext().getHostContext();
+      if (ctx === undefined) {
+        return '';
+      }
+      return ctx.resourceManager.getStringSync(res.id);
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.warn(TAG, `resolveString failed: ${e.code} ${e.message}`);
+      return '';
+    }
   }
 
   // 状态流转的守卫都在 TaskFlow 里：函数返回 false 表示这次点击是无效的重复操作，
@@ -289,8 +397,10 @@ export struct TaskDetailPage {
   }
 
   private onComplete(): void {
-    if (applyComplete(this.task, Date.now())) {
-      this.persist();
+    const now: number = Date.now();
+    if (applyComplete(this.task, now)) {
+      // 重复任务：完成这一次就生成下一次；不重复的任务 here 返回 null
+      this.persist(nextOccurrence(this.task, now));
     }
   }
 
@@ -314,6 +424,75 @@ export struct TaskDetailPage {
     if (applyRestartTiming(this.task, Date.now())) {
       this.persist();
     }
+  }
+
+  private togglePinned(): void {
+    this.task.pinned = !this.task.pinned;
+    this.persist();
+  }
+
+  private toggleStarred(): void {
+    this.task.starred = !this.task.starred;
+    this.persist();
+  }
+
+  private toggleArchived(): void {
+    this.task.archived = !this.task.archived;
+    const nowArchived: boolean = this.task.archived;
+    this.persist();
+    showToast(this.getUIContext(), nowArchived
+      ? $r('app.string.toast_archived') : $r('app.string.toast_unarchived'));
+  }
+
+  private onDuplicate(): void {
+    const src: Task = this.task;
+    const suffix: string = this.resolveString($r('app.string.copy_suffix'));
+    const maxBase: number = 50 - suffix.length;
+    const baseTitle: string = src.title.length > maxBase ? src.title.substring(0, maxBase) : src.title;
+    const copy: Task = new Task();
+    copy.title = baseTitle + suffix;
+    copy.detail = src.detail;
+    copy.estimatedMinutes = src.estimatedMinutes;
+    copy.priority = src.priority;
+    copy.categoryId = src.categoryId;
+    copy.createTime = Date.now();
+    copy.planStartTime = src.planStartTime;
+    copy.deadline = src.deadline;
+    copy.bufferMinutes = src.bufferMinutes;
+    copy.repeatRule = src.repeatRule;
+    copy.repeatEnd = src.repeatEnd;
+    // 状态、计时、拖延记录都是某一次执行的事实，副本从「待开始」重新开始
+    TaskDao.insert(copy)
+      .then((rowId: number) => {
+        TagDao.copyTaskTags(src.id, rowId).catch((err: BusinessError) => {
+          Logger.warn(TAG, `copy tags failed: ${err.code} ${err.message}`);
+        });
+        showToast(this.getUIContext(), $r('app.string.toast_task_copied'));
+        this.onChanged();
+        this.pathStack.pop();
+      })
+      .catch((err: BusinessError) => {
+        Logger.error(TAG, `duplicate task failed: ${err.code} ${err.message}`);
+        showToast(this.getUIContext(), $r('app.string.toast_save_failed'));
+      });
+  }
+
+  private onSaveProcrastination(): void {
+    let minutes: number = 0;
+    if (this.procrastinateMinutesText.length > 0) {
+      const parsed: number = Number.parseInt(this.procrastinateMinutesText, 10);
+      minutes = Number.isNaN(parsed) || parsed < 0 ? 0 : Math.min(parsed, 1440);
+    }
+    this.task.procrastinateMinutes = minutes;
+    this.task.procrastinateReason = this.procrastinateReason;
+    this.persist();
+    showToast(this.getUIContext(), $r('app.string.toast_procrastinate_saved'));
+  }
+
+  /** 番茄钟状态：由「现在 - 开始时间」派生，不单独维护计时器状态 */
+  private pomodoroState(): PomodoroState {
+    const elapsed: number = this.now > this.actualStartTime ? this.now - this.actualStartTime : 0;
+    return pomodoroAt(elapsed);
   }
 
   private onSaveReason(): void {
@@ -577,6 +756,259 @@ export struct TaskDetailPage {
     .margin({ bottom: $r('app.float.spacing_large') })
   }
 
+  /** 缓冲 / 预计开始 / 重复 / 标签 附加信息卡；全空时整块不渲染 */
+  @Builder
+  ExtraInfoCard() {
+    if (this.bufferMinutes > 0 || this.planStartTime > 0 || this.deadline > 0
+      || this.repeatRule !== RepeatRule.NONE || this.tagSummary.length > 0) {
+      Column() {
+        if (this.deadline > 0) {
+          Row() {
+            Text($r('app.string.label_deadline'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_tertiary'))
+              .margin({ right: $r('app.float.spacing_small') })
+            Text(formatDateTime(this.deadline))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+            if (!this.isSettled()) {
+              if (this.deadline > this.now) {
+                Text($r('app.string.label_deadline_countdown'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.accent'))
+                  .margin({ left: $r('app.float.spacing_medium') })
+                Text(durationText(Math.ceil((this.deadline - this.now) / 60000)))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.accent'))
+                  .margin({ left: $r('app.float.spacing_xsmall') })
+              } else {
+                Text($r('app.string.label_progress_over'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.deviation_over'))
+                  .margin({ left: $r('app.float.spacing_medium') })
+                Text(durationText(Math.ceil((this.now - this.deadline) / 60000)))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.deviation_over'))
+                  .margin({ left: $r('app.float.spacing_xsmall') })
+              }
+            }
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_small') })
+        }
+        if (this.bufferMinutes > 0) {
+          Row() {
+            Text($r('app.string.label_buffer_value'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_tertiary'))
+              .margin({ right: $r('app.float.spacing_small') })
+            Text(durationText(this.bufferMinutes))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_small') })
+        }
+        if (this.planStartTime > 0) {
+          Row() {
+            Text($r('app.string.label_plan_start_value'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_tertiary'))
+              .margin({ right: $r('app.float.spacing_small') })
+            Text(formatDateTime(this.planStartTime))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_small') })
+        }
+        if (this.repeatRule !== RepeatRule.NONE) {
+          Row() {
+            Text($r('app.string.label_repeat'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_tertiary'))
+              .margin({ right: $r('app.float.spacing_small') })
+            Text(repeatLabelText(this.repeatRule))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+            if (this.repeatEnd > 0) {
+              Text(formatDate(this.repeatEnd))
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.text_secondary'))
+                .margin({ left: $r('app.float.spacing_small') })
+            }
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_small') })
+        }
+        if (this.tagSummary.length > 0) {
+          Row() {
+            Text($r('app.string.label_tags_value'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_tertiary'))
+              .margin({ right: $r('app.float.spacing_small') })
+            Text(this.tagSummary)
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+              .layoutWeight(1)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .padding($r('app.float.spacing_large'))
+      .backgroundColor($r('app.color.card_background'))
+      .borderRadius($r('app.float.radius_card'))
+      .alignItems(HorizontalAlign.Start)
+      .margin({ bottom: $r('app.float.spacing_large') })
+    }
+  }
+
+  /** 番茄钟卡：只在任务进行中时显示；开关只影响本页显示 */
+  @Builder
+  PomodoroCard() {
+    Column() {
+      Row() {
+        Text($r('app.string.label_pomodoro'))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_secondary'))
+          .layoutWeight(1)
+        Text(this.pomodoroOn ? $r('app.string.common_off') : $r('app.string.common_on'))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor(this.pomodoroOn ? $r('app.color.accent') : $r('app.color.text_secondary'))
+          .onClick(() => {
+            this.pomodoroOn = !this.pomodoroOn;
+          })
+      }
+      .width('100%')
+
+      Text($r('app.string.pomodoro_hint'))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .margin({ top: $r('app.float.spacing_small') })
+
+      if (this.pomodoroOn) {
+        Text(this.pomodoroState().phase === PomodoroPhase.FOCUS
+          ? $r('app.string.pomodoro_focus', this.pomodoroState().cycle)
+          : $r('app.string.pomodoro_break', this.pomodoroState().cycle))
+          .fontSize($r('app.float.font_body'))
+          .fontColor($r('app.color.accent'))
+          .width('100%')
+          .margin({ top: $r('app.float.spacing_small') })
+        Text($r('app.string.pomodoro_remaining', this.pomodoroState().remainingMinutes))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+          .margin({ top: $r('app.float.spacing_xsmall') })
+      }
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .alignItems(HorizontalAlign.Start)
+    .margin({ bottom: $r('app.float.spacing_large') })
+  }
+
+  /** 拖延记录卡：手动记录拖延时长与原因（不参与计时差值计算） */
+  @Builder
+  ProcrastinationCard() {
+    Column() {
+      Text($r('app.string.label_procrastinate'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+
+      TextInput({ text: this.procrastinateMinutesText, placeholder: $r('app.string.label_procrastinate_minutes') })
+        .type(InputType.Number)
+        .maxLength(4)
+        .height($r('app.float.height_input'))
+        .onChange((value: string) => {
+          this.procrastinateMinutesText = value;
+        })
+
+      TextArea({ text: this.procrastinateReason, placeholder: $r('app.string.placeholder_procrastinate_reason') })
+        .height($r('app.float.height_textarea'))
+        .margin({ top: $r('app.float.spacing_small') })
+        .onChange((value: string) => {
+          this.procrastinateReason = value;
+        })
+
+      Button($r('app.string.action_save_procrastinate'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .margin({ top: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.onSaveProcrastination();
+        })
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .alignItems(HorizontalAlign.Start)
+    .margin({ bottom: $r('app.float.spacing_large') })
+  }
+
+  /** 置顶 / 星标 / 归档 / 复制 四个辅助动作 */
+  @Builder
+  MoreActions() {
+    Column() {
+      Row() {
+        Button(this.pinned ? $r('app.string.action_unpin') : $r('app.string.action_pin'))
+          .layoutWeight(1)
+          .height($r('app.float.height_button'))
+          .backgroundColor($r('app.color.tag_background'))
+          .fontColor($r('app.color.text_primary'))
+          .fontSize($r('app.float.font_caption'))
+          .margin({ right: $r('app.float.spacing_medium') })
+          .onClick(() => {
+            this.togglePinned();
+          })
+        Button(this.starred ? $r('app.string.action_unstar') : $r('app.string.action_star'))
+          .layoutWeight(1)
+          .height($r('app.float.height_button'))
+          .backgroundColor($r('app.color.tag_background'))
+          .fontColor($r('app.color.text_primary'))
+          .fontSize($r('app.float.font_caption'))
+          .onClick(() => {
+            this.toggleStarred();
+          })
+      }
+      .width('100%')
+      .margin({ bottom: $r('app.float.spacing_small') })
+
+      Row() {
+        Button(this.archived ? $r('app.string.action_unarchive') : $r('app.string.action_archive'))
+          .layoutWeight(1)
+          .height($r('app.float.height_button'))
+          .backgroundColor($r('app.color.tag_background'))
+          .fontColor($r('app.color.text_primary'))
+          .fontSize($r('app.float.font_caption'))
+          .margin({ right: $r('app.float.spacing_medium') })
+          .onClick(() => {
+            this.toggleArchived();
+          })
+        Button($r('app.string.action_duplicate'))
+          .layoutWeight(1)
+          .height($r('app.float.height_button'))
+          .backgroundColor($r('app.color.tag_background'))
+          .fontColor($r('app.color.text_primary'))
+          .fontSize($r('app.float.font_caption'))
+          .onClick(() => {
+            this.onDuplicate();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .margin({ bottom: $r('app.float.spacing_medium') })
+  }
+
   build() {
     NavDestination() {
       Scroll() {
@@ -603,6 +1035,51 @@ export struct TaskDetailPage {
                 })
                 .margin({ right: $r('app.float.spacing_small') })
 
+              if (this.pinned) {
+                Text($r('app.string.badge_pinned'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.accent'))
+                  .backgroundColor($r('app.color.tag_background'))
+                  .borderRadius($r('app.float.radius_tag'))
+                  .padding({
+                    left: $r('app.float.spacing_small'),
+                    right: $r('app.float.spacing_small'),
+                    top: $r('app.float.spacing_xsmall'),
+                    bottom: $r('app.float.spacing_xsmall')
+                  })
+                  .margin({ right: $r('app.float.spacing_small') })
+              }
+
+              if (this.starred) {
+                Text($r('app.string.badge_starred'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.priority_medium'))
+                  .backgroundColor($r('app.color.tag_background'))
+                  .borderRadius($r('app.float.radius_tag'))
+                  .padding({
+                    left: $r('app.float.spacing_small'),
+                    right: $r('app.float.spacing_small'),
+                    top: $r('app.float.spacing_xsmall'),
+                    bottom: $r('app.float.spacing_xsmall')
+                  })
+                  .margin({ right: $r('app.float.spacing_small') })
+              }
+
+              if (this.archived) {
+                Text($r('app.string.badge_archived'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.text_tertiary'))
+                  .backgroundColor($r('app.color.tag_background'))
+                  .borderRadius($r('app.float.radius_tag'))
+                  .padding({
+                    left: $r('app.float.spacing_small'),
+                    right: $r('app.float.spacing_small'),
+                    top: $r('app.float.spacing_xsmall'),
+                    bottom: $r('app.float.spacing_xsmall')
+                  })
+                  .margin({ right: $r('app.float.spacing_small') })
+              }
+
               if (this.completedLate) {
                 Text($r('app.string.badge_completed_late'))
                   .fontSize($r('app.float.font_small'))
@@ -626,8 +1103,15 @@ export struct TaskDetailPage {
           .alignItems(HorizontalAlign.Start)
           .margin({ bottom: $r('app.float.spacing_large') })
 
+          // 缓冲 / 预计开始 / 重复 / 标签等附加信息
+          this.ExtraInfoCard()
+
           // 核心对照区：预计 / 实际 / 偏差
           this.MetricRow()
+
+          if (this.isRunning()) {
+            this.PomodoroCard()
+          }
 
           if (this.isSettled()) {
             Text(deviationLabelText(this.deviation().kind))
@@ -675,6 +1159,8 @@ export struct TaskDetailPage {
           .borderRadius($r('app.float.radius_card'))
           .margin({ bottom: $r('app.float.spacing_large') })
 
+          this.ProcrastinationCard()
+
           Text(formatDate(this.createTime))
             .fontSize($r('app.float.font_small'))
             .fontColor($r('app.color.text_tertiary'))
@@ -720,6 +1206,9 @@ export struct TaskDetailPage {
           }
           .width('100%')
           .margin({ bottom: $r('app.float.spacing_medium') })
+
+          // 置顶 / 星标 / 归档 / 复制
+          this.MoreActions()
 
           Row() {
             Button($r('app.string.action_edit'))

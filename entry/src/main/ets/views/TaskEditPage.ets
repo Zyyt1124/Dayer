@@ -15,10 +15,22 @@ import {
   floorToMinute,
   suggestedTargetTime
 } from '../common/EstimateTarget';
-import { Task, TaskCategory, TaskPriority, TaskStatus } from '../model/Task';
+import { RepeatRule, Task, TaskCategory, TaskPriority, TaskStatus } from '../model/Task';
+import { Tag } from '../model/Tag';
 import { CoachFeedback, CoachOutcome } from '../model/CoachFeedback';
 import { HISTORY_LIMIT, TaskDao } from '../data/TaskDao';
 import { CoachFeedbackDao } from '../data/CoachFeedbackDao';
+import { TagDao } from '../data/TagDao';
+import { SettingPair, SettingsDao } from '../data/SettingsDao';
+import {
+  MAX_TAG_LENGTH,
+  primaryCategoryFromTagIds,
+  TagNameError,
+  toggleTagId,
+  validateTagName
+} from '../common/TagRules';
+import { parseIntOrDefault, SettingKeys } from '../common/AppSettings';
+import { ROUTE_TAGS, TaskRouteParam } from '../model/RouteName';
 
 const TAG: string = 'TaskEditPage';
 /** 与 resources 里的 error_title_too_long 文案保持一致 */
@@ -31,6 +43,21 @@ const CATEGORIES: number[] = [
   TaskCategory.ENTERTAINMENT,
   TaskCategory.FITNESS
 ];
+const REPEATS: number[] = [RepeatRule.NONE, RepeatRule.DAILY, RepeatRule.WEEKLY, RepeatRule.MONTHLY];
+
+/** 重复规则的 chip 文案。$r 的 key 必须是字面量，所以写成 if/else */
+function repeatText(rule: number): Resource {
+  if (rule === RepeatRule.DAILY) {
+    return $r('app.string.repeat_daily');
+  }
+  if (rule === RepeatRule.WEEKLY) {
+    return $r('app.string.repeat_weekly');
+  }
+  if (rule === RepeatRule.MONTHLY) {
+    return $r('app.string.repeat_monthly');
+  }
+  return $r('app.string.repeat_none');
+}
 
 /**
  * 任务的录入 / 编辑页。
@@ -65,6 +92,22 @@ export struct TaskEditPage {
   @State categoryId: number = TaskCategory.WORK;
   @State detail: string = '';
   @State deadline: number = 0;
+  /** 缓冲时间（输入框原文），保存时解析为分钟 */
+  @State bufferText: string = '';
+  /** 预计开始时间戳，0 = 未设置；用于时间轴与「到点自动开始」 */
+  @State planStartTime: number = 0;
+  /** 重复规则 */
+  @State repeatRule: number = RepeatRule.NONE;
+  /** 重复截止（当天最后一刻），0 = 永久重复 */
+  @State repeatEnd: number = 0;
+  /** 已选标签 id（含内置标签 1–5 与自定义）；多选结果按 id 升序 */
+  @State tagIds: number[] = [TaskCategory.WORK + 1];
+  /** 全部可选的标签（异步载入） */
+  @State allTags: Tag[] = [];
+  /** 新建任务是否已成功保存过；保存后不再写草稿 */
+  private saved: boolean = false;
+  /** 草稿防抖定时器句柄，-1 表示没有排队的保存 */
+  private draftTimer: number = -1;
 
   /**
    * 预计耗时的录入方式。DURATION = 0，与改动前完全一致；TARGET = 1 走「选目标时刻反算」。
@@ -152,9 +195,195 @@ export struct TaskEditPage {
   aboutToAppear(): void {
     // 历史与任务本体并行取，谁先回来都不影响另一个
     this.loadHistory();
+    this.loadTags();
     if (this.taskId > 0) {
       this.load();
+    } else {
+      this.prepareNewTask();
     }
+  }
+
+  aboutToDisappear(): void {
+    // 新建任务未保存就离开：自动存草稿（首页补记属于历史日，不参与草稿）
+    this.flushDraftSave();
+  }
+
+  /** 字段变化后延迟 600ms 存草稿（频繁打字不逐字写库） */
+  private scheduleDraftSave(): void {
+    if (this.taskId !== 0 || this.createTime > 0 || this.saved) {
+      return;
+    }
+    if (this.draftTimer !== -1) {
+      clearTimeout(this.draftTimer);
+    }
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = -1;
+      if (!this.draftIsEmpty()) {
+        this.saveDraft();
+      }
+    }, 600);
+  }
+
+  private flushDraftSave(): void {
+    if (this.draftTimer !== -1) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = -1;
+    }
+    if (this.taskId === 0 && !this.saved && this.createTime === 0 && !this.draftIsEmpty()) {
+      this.saveDraft();
+    }
+  }
+
+  /** 载入全部标签（内置 1–5 + 自定义）；从标签管理页返回时 onWillShow 会再调一次 */
+  private loadTags(): void {
+    TagDao.listTags()
+      .then((tags: Tag[]) => {
+        this.allTags = tags;
+      })
+      .catch((err: BusinessError) => {
+        Logger.error(TAG, `load tags failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  /** 新建任务：有草稿先恢复草稿，否则套用「新建任务默认耗时」预设 */
+  private prepareNewTask(): void {
+    if (this.createTime > 0) {
+      this.loadDefaultEstimate();
+      return;
+    }
+    SettingsDao.get(SettingKeys.DRAFT_ACTIVE)
+      .then((active: string) => {
+        if (active === '1') {
+          this.restoreDraft();
+        } else {
+          this.loadDefaultEstimate();
+        }
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `read draft flag failed: ${err.code} ${err.message}`);
+        this.loadDefaultEstimate();
+      });
+  }
+
+  private loadDefaultEstimate(): void {
+    SettingsDao.get(SettingKeys.DEFAULT_ESTIMATE)
+      .then((raw: string) => {
+        const minutes: number = parseIntOrDefault(raw, 0);
+        if (minutes > 0 && this.estimatedText.length === 0) {
+          this.estimatedText = minutes.toString();
+          this.baseMinutes = minutes;
+          this.refreshBias();
+        }
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `read default estimate failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  private parseDraftTagIds(raw: string): number[] {
+    const ids: number[] = [];
+    if (raw.length === 0) {
+      return ids;
+    }
+    const parts: string[] = raw.split(',');
+    for (const part of parts) {
+      const id: number = parseIntOrDefault(part, 0);
+      if (id > 0) {
+        ids.push(id);
+      }
+    }
+    ids.sort((a: number, b: number) => a - b);
+    return ids;
+  }
+
+  private restoreDraft(): void {
+    const keys: string[] = [
+      SettingKeys.DRAFT_TITLE, SettingKeys.DRAFT_DETAIL, SettingKeys.DRAFT_ESTIMATED,
+      SettingKeys.DRAFT_PRIORITY, SettingKeys.DRAFT_CATEGORY, SettingKeys.DRAFT_DEADLINE,
+      SettingKeys.DRAFT_BUFFER, SettingKeys.DRAFT_PLAN_START, SettingKeys.DRAFT_REPEAT_RULE,
+      SettingKeys.DRAFT_REPEAT_END, SettingKeys.DRAFT_TAGS
+    ];
+    SettingsDao.getMany(keys)
+      .then((values: string[]) => {
+        this.title = values[0];
+        this.detail = values[1];
+        this.estimatedText = values[2];
+        this.priority = parseIntOrDefault(values[3], TaskPriority.MEDIUM);
+        this.categoryId = parseIntOrDefault(values[4], TaskCategory.WORK);
+        this.deadline = parseIntOrDefault(values[5], 0);
+        this.bufferText = values[6];
+        this.planStartTime = parseIntOrDefault(values[7], 0);
+        this.repeatRule = parseIntOrDefault(values[8], RepeatRule.NONE);
+        this.repeatEnd = parseIntOrDefault(values[9], 0);
+        this.tagIds = this.parseDraftTagIds(values[10]);
+        if (this.tagIds.length === 0) {
+          this.tagIds = [this.categoryId + 1];
+        }
+        this.baseMinutes = this.parseMinutes();
+        this.refreshBias();
+        showToast(this.getUIContext(), $r('app.string.toast_draft_restored'));
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `restore draft failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  private draftIsEmpty(): boolean {
+    return this.title.trim().length === 0 && this.detail.trim().length === 0
+      && this.estimatedText.length === 0 && this.bufferText.length === 0
+      && this.deadline === 0 && this.planStartTime === 0
+      && this.repeatRule === RepeatRule.NONE
+      && (this.tagIds.length === 0 || (this.tagIds.length === 1 && this.tagIds[0] === 1));
+  }
+
+  private saveDraft(): void {
+    const pairs: SettingPair[] = [
+      new SettingPair(SettingKeys.DRAFT_ACTIVE, '1'),
+      new SettingPair(SettingKeys.DRAFT_TITLE, this.title),
+      new SettingPair(SettingKeys.DRAFT_DETAIL, this.detail),
+      new SettingPair(SettingKeys.DRAFT_ESTIMATED, this.estimatedText),
+      new SettingPair(SettingKeys.DRAFT_PRIORITY, this.priority.toString()),
+      new SettingPair(SettingKeys.DRAFT_CATEGORY, this.categoryId.toString()),
+      new SettingPair(SettingKeys.DRAFT_DEADLINE, this.deadline.toString()),
+      new SettingPair(SettingKeys.DRAFT_BUFFER, this.bufferText),
+      new SettingPair(SettingKeys.DRAFT_PLAN_START, this.planStartTime.toString()),
+      new SettingPair(SettingKeys.DRAFT_REPEAT_RULE, this.repeatRule.toString()),
+      new SettingPair(SettingKeys.DRAFT_REPEAT_END, this.repeatEnd.toString()),
+      new SettingPair(SettingKeys.DRAFT_TAGS, this.tagIds.join(','))
+    ];
+    SettingsDao.setMany(pairs).catch((err: BusinessError) => {
+      Logger.warn(TAG, `save draft failed: ${err.code} ${err.message}`);
+    });
+  }
+
+  private clearDraft(): void {
+    SettingsDao.set(SettingKeys.DRAFT_ACTIVE, '0').catch((err: BusinessError) => {
+      Logger.warn(TAG, `clear draft failed: ${err.code} ${err.message}`);
+    });
+  }
+
+  /** 切换一个标签的多选状态；若主分类（最小内置标签）变了，参考建议跟着重算 */
+  private toggleTag(id: number): void {
+    const prevCategory: number = this.categoryId;
+    this.tagIds = toggleTagId(this.tagIds, id);
+    this.categoryId = primaryCategoryFromTagIds(this.tagIds);
+    if (this.categoryId !== prevCategory) {
+      this.resetCoachChoice();
+      this.refreshBias();
+    }
+    this.scheduleDraftSave();
+  }
+
+  /** 缓冲时间输入 → 分钟；非法或负数归 0，上限 24 小时 */
+  private parseBuffer(): number {
+    if (this.bufferText.length === 0) {
+      return 0;
+    }
+    const parsed: number = Number.parseInt(this.bufferText, 10);
+    if (Number.isNaN(parsed) || parsed < 0) {
+      return 0;
+    }
+    return Math.min(parsed, 1440);
   }
 
   /**
@@ -284,6 +513,20 @@ export struct TaskEditPage {
         this.categoryId = task.categoryId;
         this.detail = task.detail;
         this.deadline = task.deadline;
+        this.bufferText = task.bufferMinutes > 0 ? task.bufferMinutes.toString() : '';
+        this.planStartTime = task.planStartTime;
+        this.repeatRule = task.repeatRule;
+        this.repeatEnd = task.repeatEnd;
+        this.tagIds = [task.categoryId + 1];
+        TagDao.getTaskTagIds(this.taskId)
+          .then((ids: number[]) => {
+            if (ids.length > 0) {
+              this.tagIds = ids;
+            }
+          })
+          .catch((err: BusinessError) => {
+            Logger.warn(TAG, `load task tags failed: ${err.code} ${err.message}`);
+          });
         // 载入的是库里的估时，任何内存里的目标都不再与它对应
         // （正常路径下此时 targetAt 还是 0；这里防的是「查询回调晚于用户的一次选择」）
         this.clearTarget();
@@ -343,11 +586,19 @@ export struct TaskEditPage {
     task.categoryId = this.categoryId;
     task.detail = this.detail;
     task.deadline = this.deadline;
+    task.bufferMinutes = this.parseBuffer();
+    task.planStartTime = this.planStartTime;
+    task.repeatRule = this.repeatRule;
+    task.repeatEnd = this.repeatRule === RepeatRule.NONE ? 0 : this.repeatEnd;
 
     if (this.taskId > 0) {
       task.id = this.taskId;
       TaskDao.update(task)
         .then(() => {
+          TagDao.setTaskTagIds(this.taskId, this.tagIds)
+            .catch((err: BusinessError) => {
+              Logger.error(TAG, `save task tags failed: ${err.code} ${err.message}`);
+            });
           // 任务已经存住了，此时才有资格把这次表态挂上去
           this.recordCoachFeedback(this.taskId, minutes);
           this.afterSave();
@@ -371,6 +622,12 @@ export struct TaskEditPage {
     TaskDao.insert(task)
       .then((rowId: number) => {
         Logger.info(TAG, `created task id=${rowId}`);
+        this.saved = true;
+        this.clearDraft();
+        TagDao.setTaskTagIds(rowId, this.tagIds)
+          .catch((err: BusinessError) => {
+            Logger.error(TAG, `save task tags failed: ${err.code} ${err.message}`);
+          });
         // 表态要等拿到自增主键才有 task_id 可挂，所以落库只能在这一步之后
         this.recordCoachFeedback(rowId, minutes);
         this.afterSave();
@@ -398,11 +655,52 @@ export struct TaskEditPage {
         onDateAccept: (value: Date) => {
           // 截止时间取当天最后一刻：「当天做完」不该被算成逾期
           this.deadline = endOfDay(value.getTime());
+          this.scheduleDraftSave();
         }
       });
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       Logger.error(TAG, `showDatePickerDialog failed: ${e.code} ${e.message}`);
+    }
+  }
+
+  /** 预计开始时间：日期 + 时刻（24 小时制），不用 showDatePicker 的默认视图 */
+  private pickPlanStart(): void {
+    const selected: Date = this.planStartTime > 0 ? new Date(this.planStartTime) : new Date();
+    try {
+      this.getUIContext().showDatePickerDialog({
+        start: new Date(2000, 0, 1),
+        end: new Date(2100, 11, 31),
+        selected: selected,
+        showTime: true,
+        useMilitaryTime: true,
+        onDateAccept: (value: Date) => {
+          this.planStartTime = floorToMinute(value.getTime());
+          this.scheduleDraftSave();
+        }
+      });
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.error(TAG, `showDatePickerDialog(planStart) failed: ${e.code} ${e.message}`);
+    }
+  }
+
+  /** 重复截止日期（当天最后一刻）；选完立即确定，不再校验是否早于今天（允许今天截止） */
+  private pickRepeatEnd(): void {
+    const selected: Date = this.repeatEnd > 0 ? new Date(this.repeatEnd) : new Date();
+    try {
+      this.getUIContext().showDatePickerDialog({
+        start: new Date(2000, 0, 1),
+        end: new Date(2100, 11, 31),
+        selected: selected,
+        onDateAccept: (value: Date) => {
+          this.repeatEnd = endOfDay(value.getTime());
+          this.scheduleDraftSave();
+        }
+      });
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.error(TAG, `showDatePickerDialog(repeatEnd) failed: ${e.code} ${e.message}`);
     }
   }
 
@@ -503,6 +801,7 @@ export struct TaskEditPage {
     this.baseMinutes = result.minutes;
     this.resetCoachChoice();
     this.refreshBias();
+    this.scheduleDraftSave();
   }
 
   /**
@@ -543,14 +842,88 @@ export struct TaskEditPage {
     .width('100%')
   }
 
+  /**
+   * 多标签选择（内置 1–5 + 自定义）。无参 @Builder，直接读 this.tagIds / allTags；
+   * 选中态由 tagIds.indexOf 决定，切换后整体替换数组以触发刷新。
+   */
   @Builder
-  CategoryChips() {
+  TagsChips() {
+    Column() {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.allTags, (tag: Tag) => {
+          Text(tag.builtin ? categoryText(tag.id - 1) : tag.name)
+            .fontSize($r('app.float.font_caption'))
+            .fontColor(this.tagIds.indexOf(tag.id) >= 0
+              ? $r('app.color.card_background') : $r('app.color.text_primary'))
+            .backgroundColor(this.tagIds.indexOf(tag.id) >= 0
+              ? $r('app.color.accent') : $r('app.color.tag_background'))
+            .borderRadius($r('app.float.radius_tag'))
+            .padding({
+              left: $r('app.float.spacing_medium'),
+              right: $r('app.float.spacing_medium'),
+              top: $r('app.float.spacing_small'),
+              bottom: $r('app.float.spacing_small')
+            })
+            .margin({ right: $r('app.float.spacing_small'), bottom: $r('app.float.spacing_small') })
+            .onClick(() => {
+              this.toggleTag(tag.id);
+            })
+        }, (tag: Tag) => `alltag-${tag.id}-${tag.name}`)
+      }
+      .width('100%')
+
+      Text($r('app.string.action_manage_tags'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .margin({ top: $r('app.float.spacing_xsmall') })
+        .onClick(() => {
+          this.pathStack.pushPathByName(ROUTE_TAGS, new TaskRouteParam(0));
+        })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  PlanStartRow() {
     Row() {
-      ForEach(CATEGORIES, (item: number) => {
-        Text(categoryText(item))
+      Text(this.planStartTime > 0 ? formatDateTime(this.planStartTime)
+        : $r('app.string.plan_start_not_set'))
+        .fontSize($r('app.float.font_body'))
+        .fontColor(this.planStartTime > 0 ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+
+      if (this.planStartTime > 0) {
+        Text($r('app.string.action_clear'))
           .fontSize($r('app.float.font_caption'))
-          .fontColor(this.categoryId === item ? $r('app.color.card_background') : $r('app.color.text_primary'))
-          .backgroundColor(this.categoryId === item ? $r('app.color.accent') : $r('app.color.tag_background'))
+          .fontColor($r('app.color.text_secondary'))
+          .padding({ left: $r('app.float.spacing_medium') })
+          .onClick(() => {
+            this.planStartTime = 0;
+          })
+      }
+    }
+    .width('100%')
+    .height($r('app.float.height_input'))
+    .padding({ left: $r('app.float.spacing_medium'), right: $r('app.float.spacing_medium') })
+    .backgroundColor($r('app.color.tag_background'))
+    .borderRadius($r('app.float.radius_tag'))
+    .onClick(() => {
+      this.pickPlanStart();
+    })
+  }
+
+  @Builder
+  RepeatChips() {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(REPEATS, (item: number) => {
+        Text(repeatText(item))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor(this.repeatRule === item
+            ? $r('app.color.card_background') : $r('app.color.text_primary'))
+          .backgroundColor(this.repeatRule === item
+            ? $r('app.color.accent') : $r('app.color.tag_background'))
           .borderRadius($r('app.float.radius_tag'))
           .padding({
             left: $r('app.float.spacing_medium'),
@@ -558,17 +931,47 @@ export struct TaskEditPage {
             top: $r('app.float.spacing_small'),
             bottom: $r('app.float.spacing_small')
           })
-          .margin({ right: $r('app.float.spacing_small') })
+          .margin({ right: $r('app.float.spacing_small'), bottom: $r('app.float.spacing_small') })
           .onClick(() => {
-            this.categoryId = item;
-            // 分类一换，参考的历史样本就换成另一批，建议必须跟着变；
-            // 针对旧分类那条建议做过的表态也随之作废
-            this.resetCoachChoice();
-            this.refreshBias();
+            this.repeatRule = item;
+            if (item === RepeatRule.NONE) {
+              this.repeatEnd = 0;
+            }
+            this.scheduleDraftSave();
           })
-      }, (item: number) => `category-${item}`)
+      }, (item: number) => `repeat-${item}`)
     }
     .width('100%')
+  }
+
+  @Builder
+  RepeatEndRow() {
+    Row() {
+      Text(this.repeatEnd > 0 ? formatDate(this.repeatEnd) : $r('app.string.repeat_end_not_set'))
+        .fontSize($r('app.float.font_body'))
+        .fontColor(this.repeatEnd > 0 ? $r('app.color.text_primary') : $r('app.color.text_tertiary'))
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+
+      if (this.repeatEnd > 0) {
+        Text($r('app.string.action_clear'))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_secondary'))
+          .padding({ left: $r('app.float.spacing_medium') })
+          .onClick(() => {
+            this.repeatEnd = 0;
+          })
+      }
+    }
+    .width('100%')
+    .height($r('app.float.height_input'))
+    .padding({ left: $r('app.float.spacing_medium'), right: $r('app.float.spacing_medium') })
+    .backgroundColor($r('app.color.tag_background'))
+    .borderRadius($r('app.float.radius_tag'))
+    .margin({ top: $r('app.float.spacing_small') })
+    .onClick(() => {
+      this.pickRepeatEnd();
+    })
   }
 
   /**
@@ -673,6 +1076,7 @@ export struct TaskEditPage {
             // 估时换了，之前那次表态针对的建议已经不在了
             this.resetCoachChoice();
             this.refreshBias();
+            this.scheduleDraftSave();
           })
       }, (item: number) => `quick-${item}`)
     }
@@ -829,6 +1233,7 @@ export struct TaskEditPage {
               .height($r('app.float.height_input'))
               .onChange((value: string) => {
                 this.title = value;
+                this.scheduleDraftSave();
               })
           }
           .width('100%')
@@ -874,6 +1279,7 @@ export struct TaskEditPage {
                   // 手打的每一个数都是新的基准，建议随之重算
                   this.baseMinutes = this.parseMinutes();
                   this.refreshBias();
+                  this.scheduleDraftSave();
                 })
               this.QuickMinutes()
               // ⚠️ 这个条件必须读 @State（parseMinutes 读的是 estimatedText），
@@ -900,6 +1306,20 @@ export struct TaskEditPage {
           .margin({ bottom: $r('app.float.spacing_xlarge') })
 
           Column() {
+            this.FieldLabel($r('app.string.label_buffer'))
+            TextInput({ text: this.bufferText, placeholder: $r('app.string.placeholder_buffer') })
+              .type(InputType.Number)
+              .maxLength(4)
+              .height($r('app.float.height_input'))
+              .onChange((value: string) => {
+                this.bufferText = value;
+                this.scheduleDraftSave();
+              })
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_xlarge') })
+
+          Column() {
             this.FieldLabel($r('app.string.label_priority'))
             this.PriorityChips()
           }
@@ -907,8 +1327,25 @@ export struct TaskEditPage {
           .margin({ bottom: $r('app.float.spacing_xlarge') })
 
           Column() {
-            this.FieldLabel($r('app.string.label_category'))
-            this.CategoryChips()
+            this.FieldLabel($r('app.string.label_tags'))
+            this.TagsChips()
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_xlarge') })
+
+          Column() {
+            this.FieldLabel($r('app.string.label_plan_start'))
+            this.PlanStartRow()
+          }
+          .width('100%')
+          .margin({ bottom: $r('app.float.spacing_xlarge') })
+
+          Column() {
+            this.FieldLabel($r('app.string.label_repeat'))
+            this.RepeatChips()
+            if (this.repeatRule !== RepeatRule.NONE) {
+              this.RepeatEndRow()
+            }
           }
           .width('100%')
           .margin({ bottom: $r('app.float.spacing_xlarge') })
@@ -926,6 +1363,7 @@ export struct TaskEditPage {
               .height($r('app.float.height_textarea'))
               .onChange((value: string) => {
                 this.detail = value;
+                this.scheduleDraftSave();
               })
           }
           .width('100%')
@@ -952,5 +1390,13 @@ export struct TaskEditPage {
     // 是全屏最显眼的一处自相矛盾。
     .title(this.taskId > 0 ? $r('app.string.edit_title_edit')
       : (this.createTime > 0 ? $r('app.string.edit_title_backfill') : $r('app.string.edit_title_new')))
+    .onWillShow(() => {
+      // 从标签管理页返回后刷新标签列表
+      this.loadTags();
+    })
+    .onWillHide(() => {
+      // 被盖住 / 切后台前落一次草稿
+      this.flushDraftSave();
+    })
   }
 }

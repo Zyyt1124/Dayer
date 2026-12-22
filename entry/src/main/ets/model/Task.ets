@@ -26,6 +26,14 @@ export enum TaskCategory {
   FITNESS = 4
 }
 
+/** 重复规则。数值落库在 task_meta.repeat_rule 上，不能重排。 */
+export enum RepeatRule {
+  NONE = 0,
+  DAILY = 1,
+  WEEKLY = 2,
+  MONTHLY = 3
+}
+
 /**
  * 任务实体。
  *
@@ -59,6 +67,27 @@ export class Task {
   actualEndTime: number = 0;
   /** 耗时偏差原因（选填） */
   deviationReason: string = '';
+
+  // ---- 以下是 task_meta 扩展表里的字段（DB v3 起）。老任务无对应行时 DAO 填默认值 ----
+
+  /** 缓冲时间（分钟）：预计耗时之外预留的突发延误余量 */
+  bufferMinutes: number = 0;
+  /** 置顶：在列表里永远排最前 */
+  pinned: boolean = false;
+  /** 星标：可单独筛选 */
+  starred: boolean = false;
+  /** 已归档：从今日/搜索默认视图中隐藏，历史日仍可回溯 */
+  archived: boolean = false;
+  /** 重复规则 */
+  repeatRule: number = RepeatRule.NONE;
+  /** 重复结束时间戳（当天最后一刻）；0 = 永久重复 */
+  repeatEnd: number = 0;
+  /** 拖延记录：拖延时长（分钟） */
+  procrastinateMinutes: number = 0;
+  /** 拖延记录：拖延原因 */
+  procrastinateReason: string = '';
+  /** 时间轴手动排序顺序（升序；同日任务用） */
+  sortOrder: number = 0;
 
   /** 是否已经点过「开始」 */
   hasTiming(): boolean {

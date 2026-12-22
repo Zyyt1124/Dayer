@@ -29,6 +29,8 @@ export struct TaskListItem {
    * 必须 maxLines(1) + 省略号：备注可以很长，不截断会把整行挤变形。
    */
   @Prop detail: string = '';
+  @Prop pinned: boolean = false;
+  @Prop starred: boolean = false;
 
   /** 已经结束（完成/未完成）才有必要展示偏差；进行中的任务显示「未记录计时」只是噪音 */
   private isSettled(): boolean {
@@ -74,6 +76,36 @@ export struct TaskListItem {
         }
 
         Row() {
+          if (this.pinned) {
+            Text($r('app.string.badge_pinned'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.accent'))
+              .backgroundColor($r('app.color.tag_background'))
+              .borderRadius($r('app.float.radius_tag'))
+              .padding({
+                left: $r('app.float.spacing_small'),
+                right: $r('app.float.spacing_small'),
+                top: $r('app.float.spacing_xsmall'),
+                bottom: $r('app.float.spacing_xsmall')
+              })
+              .margin({ right: $r('app.float.spacing_small') })
+          }
+
+          if (this.starred) {
+            Text($r('app.string.badge_starred'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.priority_medium'))
+              .backgroundColor($r('app.color.tag_background'))
+              .borderRadius($r('app.float.radius_tag'))
+              .padding({
+                left: $r('app.float.spacing_small'),
+                right: $r('app.float.spacing_small'),
+                top: $r('app.float.spacing_xsmall'),
+                bottom: $r('app.float.spacing_xsmall')
+              })
+              .margin({ right: $r('app.float.spacing_small') })
+          }
+
           Text(statusText(this.status))
             .fontSize($r('app.float.font_small'))
             .fontColor($r('app.color.text_secondary'))

@@ -10,6 +10,14 @@ import taskFilterTest from './TaskFilter.test';
 import coachFeedbackTest from './CoachFeedback.test';
 import coachCalibrationTest from './CoachCalibration.test';
 import estimateTargetTest from './EstimateTarget.test';
+import tagRulesTest from './TagRules.test';
+import achievementsTest from './Achievements.test';
+import pomodoroTest from './Pomodoro.test';
+import appSettingsTest from './AppSettings.test';
+import timelineTest from './Timeline.test';
+import upcomingTest from './Upcoming.test';
+import exportBuilderTest from './ExportBuilder.test';
+import backupCodecTest from './BackupCodec.test';
 
 export default function testsuite() {
   timeUtilTest();
@@ -24,4 +32,12 @@ export default function testsuite() {
   coachFeedbackTest();
   coachCalibrationTest();
   estimateTargetTest();
+  tagRulesTest();
+  achievementsTest();
+  pomodoroTest();
+  appSettingsTest();
+  timelineTest();
+  upcomingTest();
+  exportBuilderTest();
+  backupCodecTest();
 }

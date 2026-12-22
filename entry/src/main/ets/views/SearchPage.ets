@@ -1,7 +1,7 @@
 import { BusinessError } from '@kit.BasicServicesKit';
 import { showToast } from '../common/Feedback';
 import { Logger } from '../common/Logger';
-import { calcDeviation, DayRange } from '../common/TimeUtil';
+import { calcDeviation, DayRange, formatDate, startOfDay } from '../common/TimeUtil';
 import {
   activeFilterCount,
   FILTER_ANY,
@@ -10,7 +10,9 @@ import {
   searchWindow,
   SEARCH_7D,
   SEARCH_ALL,
+  SEARCH_CUSTOM,
   SEARCH_TODAY,
+  SEARCH_TOMORROW,
   TaskFilter
 } from '../common/TaskFilter';
 import { categoryText, priorityText, statusText } from '../model/TaskConstants';
@@ -24,7 +26,7 @@ const TAG: string = 'SearchPage';
 /** 与编辑页的标题上限保持一致：搜索框不该允许比任务标题本身还长的输入 */
 const MAX_KEYWORD_LENGTH: number = 50;
 
-const RANGE_OPTIONS: number[] = [SEARCH_ALL, SEARCH_TODAY, SEARCH_7D];
+const RANGE_OPTIONS: number[] = [SEARCH_ALL, SEARCH_TODAY, SEARCH_TOMORROW, SEARCH_7D, SEARCH_CUSTOM];
 const STATUS_OPTIONS: number[] = [
   FILTER_ANY, TaskStatus.NOT_STARTED, TaskStatus.IN_PROGRESS,
   TaskStatus.COMPLETED, TaskStatus.UNFINISHED
@@ -48,8 +50,14 @@ function rangeChipText(range: number): Resource {
   if (range === SEARCH_TODAY) {
     return $r('app.string.filter_range_today');
   }
+  if (range === SEARCH_TOMORROW) {
+    return $r('app.string.filter_range_tomorrow');
+  }
   if (range === SEARCH_7D) {
     return $r('app.string.filter_range_7d');
+  }
+  if (range === SEARCH_CUSTOM) {
+    return $r('app.string.filter_range_custom');
   }
   return $r('app.string.filter_any');
 }
@@ -132,6 +140,10 @@ export struct SearchPage {
   @State status: number = FILTER_ANY;
   @State priority: number = FILTER_ANY;
   @State categoryId: number = FILTER_ANY;
+  /** 只看星标 */
+  @State starredOnly: boolean = false;
+  /** 自定义日期那天零点（SEARCH_CUSTOM 用） */
+  @State customDayStart: number = 0;
 
   /**
    * 筛选面板（四排 chip + 清除条件）是否展开。**默认折叠** —— 见类头注释第 3 条：
@@ -152,7 +164,33 @@ export struct SearchPage {
   }
 
   private currentFilter(): TaskFilter {
-    return new TaskFilter(this.keyword, this.status, this.priority, this.categoryId);
+    return new TaskFilter(this.keyword, this.status, this.priority, this.categoryId, this.starredOnly);
+  }
+
+  /** 自定义日期选中后显示在 chip 上：把日期直接拼进 label 不方便，这里用独立文案函数 */
+  private rangeLabel(range: number): string {
+    return '';
+  }
+
+  private pickCustomDate(): void {
+    const now: number = this.now > 0 ? this.now : Date.now();
+    const selected: Date = this.customDayStart > 0 ? new Date(this.customDayStart) : new Date(now);
+    try {
+      this.getUIContext().showDatePickerDialog({
+        start: new Date(2000, 0, 1),
+        end: new Date(2100, 11, 31),
+        selected: selected,
+        onDateAccept: (value: Date) => {
+          this.customDayStart = startOfDay(value.getTime());
+          this.range = SEARCH_CUSTOM;
+          this.now = Date.now();
+          this.reload();
+        }
+      });
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.error(TAG, `showDatePickerDialog failed: ${e.code} ${e.message}`);
+    }
   }
 
   private hasFilters(): boolean {
@@ -193,7 +231,7 @@ export struct SearchPage {
    */
   private reload(): void {
     const token: number = ++this.loadToken;
-    const range: DayRange = searchWindow(this.now, this.range);
+    const range: DayRange = searchWindow(this.now, this.range, this.customDayStart);
     // ⚠️ 见类头注释第 2 条：今日必须用 queryByDay(..., true)，否则与首页今天的列表对不上
     const request: Promise<Task[]> = this.range === SEARCH_TODAY
       ? TaskDao.queryByDay(range.start, range.end, true)
@@ -229,6 +267,10 @@ export struct SearchPage {
    * 顺带重读一次 Date.now()：页面开着跨过午夜时，三个窗口的边界都该跟着走。
    */
   private selectRange(next: number): void {
+    if (next === SEARCH_CUSTOM) {
+      this.pickCustomDate();
+      return;
+    }
     if (this.range === next) {
       return;
     }
@@ -285,6 +327,7 @@ export struct SearchPage {
     this.status = FILTER_ANY;
     this.priority = FILTER_ANY;
     this.categoryId = FILTER_ANY;
+    this.starredOnly = false;
     this.applyFilter();
   }
 
@@ -301,7 +344,7 @@ export struct SearchPage {
    */
   private rowKey(task: Task): string {
     return `${task.id}:${task.status}:${task.title}:${task.estimatedMinutes}:${task.priority}:`
-      + `${task.actualStartTime}:${task.actualEndTime}:${task.deadline}:${task.detail}`;
+      + `${task.actualStartTime}:${task.actualEndTime}:${task.deadline}:${task.detail}:${task.pinned}:${task.starred}`;
   }
 
   private emptyTitle(): Resource {
@@ -561,7 +604,9 @@ export struct SearchPage {
             deviationKind: calcDeviation(task.estimatedMinutes, task.actualStartTime, task.actualEndTime).kind,
             diffMinutes: calcDeviation(task.estimatedMinutes, task.actualStartTime, task.actualEndTime).diffMinutes,
             // 关键词可能是命中备注才搜出来的，不给提示的话这一行看着像误报
-            detail: task.detail
+            detail: task.detail,
+            pinned: task.pinned,
+            starred: task.starred
           })
         }
         .margin({ bottom: $r('app.float.spacing_medium') })
@@ -601,6 +646,30 @@ export struct SearchPage {
     .alignItems(HorizontalAlign.Center)
   }
 
+  /** 只看星标 开关 */
+  @Builder
+  StarredChip() {
+    Row() {
+      Text($r('app.string.filter_starred_only'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor(this.starredOnly ? $r('app.color.card_background') : $r('app.color.text_primary'))
+        .backgroundColor(this.starredOnly ? $r('app.color.accent') : $r('app.color.tag_background'))
+        .borderRadius($r('app.float.radius_tag'))
+        .padding({
+          left: $r('app.float.spacing_medium'),
+          right: $r('app.float.spacing_medium'),
+          top: $r('app.float.spacing_small'),
+          bottom: $r('app.float.spacing_small')
+        })
+        .onClick(() => {
+          this.starredOnly = !this.starredOnly;
+          this.applyFilter();
+        })
+    }
+    .width('100%')
+    .margin({ bottom: $r('app.float.spacing_medium') })
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -610,6 +679,7 @@ export struct SearchPage {
         // 而「设过什么、还有没有条件」交给开关上的角标去记（panelToggleText）。
         if (this.panelOpen) {
           this.RangeChips()
+          this.StarredChip()
           this.StatusChips()
           this.PriorityChips()
           this.CategoryChips()

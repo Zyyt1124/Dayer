@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@ohos/hypium';
-import { Task, TaskStatus } from '../main/ets/model/Task';
+import { RepeatRule, Task, TaskStatus } from '../main/ets/model/Task';
 import {
   applyStart,
   applyComplete,
@@ -7,6 +7,10 @@ import {
   applyMarkUnfinished,
   applySetActualDuration,
   applyRestartTiming,
+  applyAutoStart,
+  nextOccurrence,
+  isArchiveDue,
+  applyPostponeDays,
   isSettled,
   MAX_ACTUAL_MINUTES
 } from '../main/ets/common/TaskFlow';
@@ -391,6 +395,205 @@ export default function taskFlowTest() {
       expect(changed).assertTrue();
       expect(task.actualStartTime).assertEqual(T0);
       expect(task.actualEndTime).assertEqual(0);
+    });
+
+    // ---- 自动开始 ----
+
+    it('applyAutoStart_starts_a_due_planned_task_from_its_plan_start', 0, () => {
+      const task: Task = new Task();
+      task.planStartTime = T0 - 5 * MINUTE;
+      const changed: boolean = applyAutoStart(task, T0);
+      expect(changed).assertTrue();
+      expect(task.status).assertEqual(TaskStatus.IN_PROGRESS);
+      expect(task.actualStartTime).assertEqual(T0 - 5 * MINUTE);
+    });
+
+    it('applyAutoStart_triggers_exactly_at_plan_start', 0, () => {
+      const task: Task = new Task();
+      task.planStartTime = T0;
+      expect(applyAutoStart(task, T0)).assertTrue();
+      expect(task.actualStartTime).assertEqual(T0);
+    });
+
+    it('applyAutoStart_does_nothing_before_plan_start', 0, () => {
+      const task: Task = new Task();
+      task.planStartTime = T0 + 1;
+      expect(applyAutoStart(task, T0)).assertFalse();
+      expect(task.status).assertEqual(TaskStatus.NOT_STARTED);
+      expect(task.actualStartTime).assertEqual(0);
+    });
+
+    it('applyAutoStart_ignores_tasks_without_plan_start_or_not_pending', 0, () => {
+      const noPlan: Task = new Task();
+      expect(applyAutoStart(noPlan, T0)).assertFalse();
+
+      const done: Task = new Task();
+      done.planStartTime = T0 - MINUTE;
+      applyComplete(done, T0);
+      expect(applyAutoStart(done, T0)).assertFalse();
+      expect(done.status).assertEqual(TaskStatus.COMPLETED);
+    });
+
+    // ---- 重复任务的下一次实例 ----
+
+    it('nextOccurrence_daily_shifts_plan_start_and_deadline_one_day', 0, () => {
+      const base: number = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      const task: Task = new Task();
+      task.title = '晨读';
+      task.estimatedMinutes = 30;
+      task.bufferMinutes = 5;
+      task.categoryId = 1;
+      task.repeatRule = RepeatRule.DAILY;
+      task.planStartTime = base;
+      task.deadline = new Date(2026, 5, 10, 23, 0, 0).getTime();
+      task.status = TaskStatus.COMPLETED;
+      task.actualStartTime = base;
+      task.actualEndTime = base + 25 * MINUTE;
+      const now: number = new Date(2026, 5, 10, 12, 0, 0).getTime();
+
+      const next: Task | null = nextOccurrence(task, now);
+      expect(next !== null).assertTrue();
+      if (next !== null) {
+        expect(next.status).assertEqual(TaskStatus.NOT_STARTED);
+        expect(next.planStartTime).assertEqual(new Date(2026, 5, 11, 9, 0, 0).getTime());
+        expect(next.deadline).assertEqual(new Date(2026, 5, 11, 23, 0, 0).getTime());
+        expect(next.createTime).assertEqual(now);
+        expect(next.actualStartTime).assertEqual(0);
+        expect(next.actualEndTime).assertEqual(0);
+        expect(next.title).assertEqual('晨读');
+        expect(next.bufferMinutes).assertEqual(5);
+        expect(next.categoryId).assertEqual(1);
+        expect(next.repeatRule).assertEqual(RepeatRule.DAILY);
+      }
+    });
+
+    it('nextOccurrence_weekly_moves_seven_days', 0, () => {
+      const base: number = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      const task: Task = new Task();
+      task.repeatRule = RepeatRule.WEEKLY;
+      task.planStartTime = base;
+      const next: Task | null = nextOccurrence(task, base + 1000);
+      expect(next !== null).assertTrue();
+      if (next !== null) {
+        expect(next.planStartTime).assertEqual(new Date(2026, 5, 17, 9, 0, 0).getTime());
+      }
+    });
+
+    it('nextOccurrence_monthly_clamps_to_the_last_day_of_the_month', 0, () => {
+      // 2026-01-31 的下一次应是 2026-02-28，而不是 JS setMonth 默认的 3 月 3 日
+      const base: number = new Date(2026, 0, 31, 9, 0, 0).getTime();
+      const task: Task = new Task();
+      task.repeatRule = RepeatRule.MONTHLY;
+      task.planStartTime = base;
+      const next: Task | null = nextOccurrence(task, base + 1000);
+      expect(next !== null).assertTrue();
+      if (next !== null) {
+        expect(next.planStartTime).assertEqual(new Date(2026, 1, 28, 9, 0, 0).getTime());
+      }
+    });
+
+    it('nextOccurrence_skips_occurrences_already_in_the_past', 0, () => {
+      const base: number = new Date(2026, 5, 1, 9, 0, 0).getTime();
+      const now: number = new Date(2026, 5, 10, 12, 0, 0).getTime();
+      const task: Task = new Task();
+      task.repeatRule = RepeatRule.DAILY;
+      task.planStartTime = base;
+      const next: Task | null = nextOccurrence(task, now);
+      expect(next !== null).assertTrue();
+      if (next !== null) {
+        expect(next.planStartTime > now).assertTrue();
+        expect(next.planStartTime).assertEqual(new Date(2026, 5, 11, 9, 0, 0).getTime());
+      }
+    });
+
+    it('nextOccurrence_respects_repeat_end_and_non_repeating_tasks', 0, () => {
+      const base: number = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      const task: Task = new Task();
+      task.repeatRule = RepeatRule.DAILY;
+      task.planStartTime = base;
+      task.repeatEnd = base + 30 * MINUTE; // 下一次（次日）已超过截止
+      expect(nextOccurrence(task, base + 1000) === null).assertTrue();
+
+      task.repeatRule = RepeatRule.NONE;
+      task.repeatEnd = 0;
+      expect(nextOccurrence(task, base + 1000) === null).assertTrue();
+    });
+
+    it('nextOccurrence_falls_back_to_deadline_then_create_time', 0, () => {
+      const deadlineBase: number = new Date(2026, 5, 10, 20, 0, 0).getTime();
+      const byDeadline: Task = new Task();
+      byDeadline.repeatRule = RepeatRule.DAILY;
+      byDeadline.deadline = deadlineBase;
+      const next1: Task | null = nextOccurrence(byDeadline, deadlineBase);
+      expect(next1 !== null).assertTrue();
+      if (next1 !== null) {
+        expect(next1.deadline).assertEqual(new Date(2026, 5, 11, 20, 0, 0).getTime());
+      }
+
+      const created: Task = new Task();
+      created.repeatRule = RepeatRule.DAILY;
+      created.createTime = deadlineBase;
+      const next2: Task | null = nextOccurrence(created, deadlineBase);
+      expect(next2 !== null).assertTrue();
+      if (next2 !== null) {
+        expect(next2.deadline).assertEqual(0);
+        expect(next2.planStartTime).assertEqual(0);
+      }
+    });
+
+    // ---- 自动归档 ----
+
+    it('isArchiveDue_waits_for_the_configured_days', 0, () => {
+      const task: Task = new Task();
+      applyStart(task, T0);
+      applyComplete(task, T0 + 10 * MINUTE);
+      expect(isArchiveDue(task, T0 + 10 * MINUTE + 24 * 60 * MINUTE - 1, 1)).assertFalse();
+      expect(isArchiveDue(task, T0 + 10 * MINUTE + 24 * 60 * MINUTE, 1)).assertTrue();
+    });
+
+    it('isArchiveDue_day_zero_archives_immediately_but_never_when_negative', 0, () => {
+      const task: Task = new Task();
+      applyStart(task, T0);
+      applyComplete(task, T0 + 10 * MINUTE);
+      expect(isArchiveDue(task, T0 + 10 * MINUTE, 0)).assertTrue();
+      expect(isArchiveDue(task, T0 + 10 * MINUTE + 100 * 24 * 60 * MINUTE, -1)).assertFalse();
+    });
+
+    it('isArchiveDue_ignores_unfinished_already_archived_and_timeless_tasks', 0, () => {
+      const running: Task = new Task();
+      applyStart(running, T0);
+      expect(isArchiveDue(running, T0 + 100 * 60 * MINUTE, 0)).assertFalse();
+
+      const archived: Task = new Task();
+      applyStart(archived, T0);
+      applyComplete(archived, T0 + MINUTE);
+      archived.archived = true;
+      expect(isArchiveDue(archived, T0 + 100 * 60 * MINUTE, 0)).assertFalse();
+
+      const timeless: Task = new Task();
+      timeless.status = TaskStatus.COMPLETED;
+      expect(isArchiveDue(timeless, T0 + 100 * 60 * MINUTE, 0)).assertFalse();
+    });
+
+    // ---- 批量延后 ----
+
+    it('applyPostponeDays_shifts_deadline_and_plan_start_by_calendar_days', 0, () => {
+      const task: Task = new Task();
+      task.deadline = new Date(2026, 5, 10, 23, 59, 0).getTime();
+      task.planStartTime = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      expect(applyPostponeDays(task, 2)).assertTrue();
+      expect(task.deadline).assertEqual(new Date(2026, 5, 12, 23, 59, 0).getTime());
+      expect(task.planStartTime).assertEqual(new Date(2026, 5, 12, 9, 0, 0).getTime());
+    });
+
+    it('applyPostponeDays_rejects_invalid_days_and_timeless_tasks', 0, () => {
+      const task: Task = new Task();
+      expect(applyPostponeDays(task, 1)).assertFalse();
+      task.deadline = T0;
+      expect(applyPostponeDays(task, 0)).assertFalse();
+      expect(applyPostponeDays(task, -1)).assertFalse();
+      expect(applyPostponeDays(task, 1.5)).assertFalse();
+      expect(task.deadline).assertEqual(T0);
     });
   });
 }

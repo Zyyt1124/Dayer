@@ -6,6 +6,8 @@ import { MS_PER_MINUTE } from '../common/TimeUtil';
 import { Task, TaskStatus } from '../model/Task';
 import { DbHelper } from './DbHelper';
 import { TABLE_TASK, TaskCol } from './TaskSchema';
+import { TABLE_TASK_META, TaskMetaCol } from './TaskMetaSchema';
+import { TABLE_TASK_TAG, TaskTagCol } from './TagSchema';
 
 const TAG: string = 'TaskDao';
 
@@ -66,12 +68,35 @@ const QUERY_IN_RANGE_WHERE: string =
   `AND ${TaskCol.ACTUAL_END_TIME} >= ? AND ${TaskCol.ACTUAL_END_TIME} < ?)`;
 
 /** 未完成排前面，再按优先级，最后按创建时间。历史日与今日共用，排序不会随视图跳变 */
+/**
+ * 置顶永远排最前；其余沿用「未完成在前 → 优先级高在前 → 创建早在前」。
+ * ⚠️ m 是 task_meta 的别名，只出现在带 LEFT JOIN 的 SELECT_TASK_META 查询里。
+ */
 const QUERY_IN_RANGE_ORDER: string =
-  ` ORDER BY ${TaskCol.STATUS} ASC, ${TaskCol.PRIORITY} DESC, ${TaskCol.CREATE_TIME} ASC`;
+  ` ORDER BY COALESCE(m.${TaskMetaCol.PINNED}, 0) DESC, ` +
+  `${TaskCol.STATUS} ASC, ${TaskCol.PRIORITY} DESC, ${TaskCol.CREATE_TIME} ASC`;
+
+/**
+ * 任务查询的公共 SELECT：task 的全部列 + 扩展表里每个字段的 COALESCE 兜底。
+ * 老任务（或迁移前就存在的行）在 task_meta 里没有对应行，LEFT JOIN 后是 NULL，
+ * 一律折叠成默认值，页面不需要知道扩展表的存在。
+ */
+const SELECT_TASK_META: string =
+  `SELECT t.*, ` +
+  `COALESCE(m.${TaskMetaCol.BUFFER_MINUTES}, 0) AS ${TaskMetaCol.BUFFER_MINUTES}, ` +
+  `COALESCE(m.${TaskMetaCol.PINNED}, 0) AS ${TaskMetaCol.PINNED}, ` +
+  `COALESCE(m.${TaskMetaCol.STARRED}, 0) AS ${TaskMetaCol.STARRED}, ` +
+  `COALESCE(m.${TaskMetaCol.ARCHIVED}, 0) AS ${TaskMetaCol.ARCHIVED}, ` +
+  `COALESCE(m.${TaskMetaCol.REPEAT_RULE}, 0) AS ${TaskMetaCol.REPEAT_RULE}, ` +
+  `COALESCE(m.${TaskMetaCol.REPEAT_END}, 0) AS ${TaskMetaCol.REPEAT_END}, ` +
+  `COALESCE(m.${TaskMetaCol.PROCRASTINATE_MINUTES}, 0) AS ${TaskMetaCol.PROCRASTINATE_MINUTES}, ` +
+  `COALESCE(m.${TaskMetaCol.PROCRASTINATE_REASON}, '') AS ${TaskMetaCol.PROCRASTINATE_REASON}, ` +
+  `COALESCE(m.${TaskMetaCol.SORT_ORDER}, 0) AS ${TaskMetaCol.SORT_ORDER} ` +
+  `FROM ${TABLE_TASK} t LEFT JOIN ${TABLE_TASK_META} m ON m.${TaskMetaCol.TASK_ID} = t.id`;
 
 /** 历史上的某一天 / 统计页的一个时间窗口 */
 const QUERY_IN_RANGE_SQL: string =
-  `SELECT * FROM ${TABLE_TASK} WHERE ${QUERY_IN_RANGE_WHERE}${QUERY_IN_RANGE_ORDER}`;
+  `${SELECT_TASK_META} WHERE ${QUERY_IN_RANGE_WHERE}${QUERY_IN_RANGE_ORDER}`;
 
 /**
  * 今天 = 上面那条 + **所有尚未完成的任务**。
@@ -81,11 +106,11 @@ const QUERY_IN_RANGE_SQL: string =
  * ⚠️ 统计页刻意**不**加这个分支：那样「今日」的完成率会被一堆刚建的任务稀释成 0。
  */
 const QUERY_TODAY_SQL: string =
-  `SELECT * FROM ${TABLE_TASK} WHERE (${QUERY_IN_RANGE_WHERE}) ` +
+  `${SELECT_TASK_META} WHERE (${QUERY_IN_RANGE_WHERE}) ` +
   `OR ${TaskCol.STATUS} IN (${TaskStatus.NOT_STARTED}, ${TaskStatus.IN_PROGRESS})` +
   QUERY_IN_RANGE_ORDER;
 
-const QUERY_BY_ID_SQL: string = `SELECT * FROM ${TABLE_TASK} WHERE ${TaskCol.ID} = ?`;
+const QUERY_BY_ID_SQL: string = `${SELECT_TASK_META} WHERE ${TaskCol.ID} = ?`;
 
 /** 时间戳：0（内存哨兵）→ NULL */
 function toColumnValue(timestamp: number): relationalStore.ValueType {
@@ -109,6 +134,37 @@ function toBucket(task: Task): relationalStore.ValuesBucket {
   return bucket;
 }
 
+/** task_meta 的 ValuesBucket。repeat_end 用 NULL 表示永久重复 */
+function toMetaBucket(taskId: number, task: Task): relationalStore.ValuesBucket {
+  const bucket: relationalStore.ValuesBucket = {};
+  bucket[TaskMetaCol.TASK_ID] = taskId;
+  bucket[TaskMetaCol.BUFFER_MINUTES] = task.bufferMinutes;
+  bucket[TaskMetaCol.PINNED] = task.pinned ? 1 : 0;
+  bucket[TaskMetaCol.STARRED] = task.starred ? 1 : 0;
+  bucket[TaskMetaCol.ARCHIVED] = task.archived ? 1 : 0;
+  bucket[TaskMetaCol.REPEAT_RULE] = task.repeatRule;
+  bucket[TaskMetaCol.REPEAT_END] = task.repeatEnd > 0 ? task.repeatEnd : null;
+  bucket[TaskMetaCol.PROCRASTINATE_MINUTES] = task.procrastinateMinutes;
+  bucket[TaskMetaCol.PROCRASTINATE_REASON] = task.procrastinateReason;
+  bucket[TaskMetaCol.SORT_ORDER] = task.sortOrder;
+  return bucket;
+}
+
+/** 扩展表按 task_id 写入或整行覆盖；老任务没有行时第一次写就补上 */
+async function upsertMeta(store: relationalStore.RdbStore, taskId: number, task: Task): Promise<void> {
+  try {
+    const rowId: number = await store.insert(TABLE_TASK_META, toMetaBucket(taskId, task),
+      relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    if (rowId === -1) {
+      Logger.warn(TAG, `upsert task_meta for task ${taskId} returned -1`);
+    }
+  } catch (err) {
+    const e: BusinessError = err as BusinessError;
+    Logger.error(TAG, `upsert task_meta for task ${taskId} failed: ${e.code} ${e.message}`);
+    throw e as Error;
+  }
+}
+
 /**
  * 任务的持久化访问。
  *
@@ -126,6 +182,7 @@ export class TaskDao {
     try {
       const store: relationalStore.RdbStore = await DbHelper.getStore();
       const rowId: number = await store.insert(TABLE_TASK, toBucket(task));
+      await upsertMeta(store, rowId, task);
       Logger.info(TAG, `insert task id=${rowId}`);
       return rowId;
     } catch (err) {
@@ -142,6 +199,7 @@ export class TaskDao {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_TASK);
       predicates.equalTo(TaskCol.ID, task.id);
       await store.update(toBucket(task), predicates);
+      await upsertMeta(store, task.id, task);
       Logger.info(TAG, `update task id=${task.id} status=${task.status}`);
     } catch (err) {
       const e: BusinessError = err as BusinessError;
@@ -156,6 +214,12 @@ export class TaskDao {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_TASK);
       predicates.equalTo(TaskCol.ID, id);
       await store.delete(predicates);
+      const metaPred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_TASK_META);
+      metaPred.equalTo(TaskMetaCol.TASK_ID, id);
+      await store.delete(metaPred);
+      const tagPred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_TASK_TAG);
+      tagPred.equalTo(TaskTagCol.TASK_ID, id);
+      await store.delete(tagPred);
       Logger.info(TAG, `delete task id=${id}`);
     } catch (err) {
       const e: BusinessError = err as BusinessError;
@@ -296,6 +360,15 @@ export class TaskDao {
       const iActualStart: number = rs.getColumnIndex(TaskCol.ACTUAL_START_TIME);
       const iActualEnd: number = rs.getColumnIndex(TaskCol.ACTUAL_END_TIME);
       const iReason: number = rs.getColumnIndex(TaskCol.DEVIATION_REASON);
+      const iBuffer: number = rs.getColumnIndex(TaskMetaCol.BUFFER_MINUTES);
+      const iPinned: number = rs.getColumnIndex(TaskMetaCol.PINNED);
+      const iStarred: number = rs.getColumnIndex(TaskMetaCol.STARRED);
+      const iArchived: number = rs.getColumnIndex(TaskMetaCol.ARCHIVED);
+      const iRepeatRule: number = rs.getColumnIndex(TaskMetaCol.REPEAT_RULE);
+      const iRepeatEnd: number = rs.getColumnIndex(TaskMetaCol.REPEAT_END);
+      const iProcrastinateMin: number = rs.getColumnIndex(TaskMetaCol.PROCRASTINATE_MINUTES);
+      const iProcrastinateReason: number = rs.getColumnIndex(TaskMetaCol.PROCRASTINATE_REASON);
+      const iSortOrder: number = rs.getColumnIndex(TaskMetaCol.SORT_ORDER);
 
       while (rs.goToNextRow()) {
         const task: Task = new Task();
@@ -314,6 +387,15 @@ export class TaskDao {
         task.actualStartTime = rs.isColumnNull(iActualStart) ? 0 : rs.getLong(iActualStart);
         task.actualEndTime = rs.isColumnNull(iActualEnd) ? 0 : rs.getLong(iActualEnd);
         task.deviationReason = rs.getString(iReason);
+        task.bufferMinutes = rs.getLong(iBuffer);
+        task.pinned = rs.getLong(iPinned) !== 0;
+        task.starred = rs.getLong(iStarred) !== 0;
+        task.archived = rs.getLong(iArchived) !== 0;
+        task.repeatRule = rs.getLong(iRepeatRule);
+        task.repeatEnd = rs.getLong(iRepeatEnd);
+        task.procrastinateMinutes = rs.getLong(iProcrastinateMin);
+        task.procrastinateReason = rs.getString(iProcrastinateReason);
+        task.sortOrder = rs.getLong(iSortOrder);
         rows.push(task);
       }
     } catch (err) {

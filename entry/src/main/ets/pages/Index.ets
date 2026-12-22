@@ -1,4 +1,5 @@
 import { BusinessError } from '@kit.BasicServicesKit';
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { showToast } from '../common/Feedback';
 import { Logger } from '../common/Logger';
 import {
@@ -6,6 +7,7 @@ import {
   DayRange,
   dayRangeOf,
   formatDate,
+  formatDateTime,
   isSameDay,
   shiftDays,
   shouldFollowToday,
@@ -18,15 +20,50 @@ import {
   ProgressResult,
   ProgressStage
 } from '../common/TaskProgress';
-import { applyComplete } from '../common/TaskFlow';
+import { applyAutoStart, applyComplete, isArchiveDue, nextOccurrence } from '../common/TaskFlow';
+import { nextUpcoming, UpcomingInfo, UpcomingKind } from '../common/Upcoming';
+import { timelineTasks } from '../common/Timeline';
+import {
+  AUTO_ARCHIVE_OPTIONS,
+  HOME_VIEW_LIST,
+  HOME_VIEW_OPTIONS,
+  HOME_VIEW_TIMELINE,
+  parseBool,
+  parseIntOrDefault,
+  passcodeDigest,
+  pickFromList,
+  REMINDER_LEAD_OPTIONS,
+  SettingKeys,
+  THEME_DARK,
+  THEME_LIGHT,
+  THEME_OPTIONS,
+  THEME_SYSTEM
+} from '../common/AppSettings';
+import { durationText } from '../model/TaskConstants';
 import { Task, TaskStatus } from '../model/Task';
-import { ROUTE_SEARCH, ROUTE_STATS, ROUTE_TASK_DETAIL, ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
+import {
+  ROUTE_BATCH,
+  ROUTE_SEARCH,
+  ROUTE_SETTINGS,
+  ROUTE_STATS,
+  ROUTE_TAGS,
+  ROUTE_TASK_DETAIL,
+  ROUTE_TASK_EDIT,
+  ROUTE_TIMELINE,
+  TaskRouteParam
+} from '../model/RouteName';
 import { TaskDao } from '../data/TaskDao';
+import { SettingsDao } from '../data/SettingsDao';
+import { TagDao } from '../data/TagDao';
 import { TaskListItem } from '../views/TaskListItem';
 import { TaskEditPage } from '../views/TaskEditPage';
 import { TaskDetailPage } from '../views/TaskDetailPage';
 import { StatsPage } from '../views/StatsPage';
 import { SearchPage } from '../views/SearchPage';
+import { TimelinePage } from '../views/TimelinePage';
+import { BatchPage } from '../views/BatchPage';
+import { TagManagePage } from '../views/TagManagePage';
+import { SettingsPage } from '../views/SettingsPage';
 
 const TAG: string = 'Index';
 
@@ -81,13 +118,105 @@ struct Index {
    */
   @State ackedKey: string = '';
 
+  // ---- 从设置表读入的偏好（异步载入；默认值与 SettingsPage 一致） ----
+  @State autoStartEnabled: boolean = false;
+  @State autoArchiveDays: number = -1;
+  @State reminderLead: number = 5;
+  @State homeView: string = HOME_VIEW_LIST;
+  @State lockHash: string = '';
+  /** 是否显示锁屏遮罩（应用启动时若设置过口令则为 true） */
+  @State locked: boolean = false;
+  @State lockInput: string = '';
+  /** 偏好是否已加载过：区分「冷启动该上锁」与「刚从设置页改完返回」 */
+  private prefsLoaded: boolean = false;
+
   aboutToAppear(): void {
     // 先给 tick 一个真实值：留 0 的话首帧 now=0，算出的已用时间是负的（会被夹到 0），
     // 卡片会先闪一下「已用 0 分钟」
     this.tick = Date.now();
     // 顺序不能颠倒：reload 依赖 selectedDayStart 已经指向今天
     this.selectedDayStart = startOfDay(this.tick);
-    this.reload();
+    this.loadPreferences();
+  }
+
+  /** 读主题 / 自动开始 / 自动归档 / 开始提醒提前量 / 应用锁口令，然后刷新列表 */
+  private loadPreferences(): void {
+    const keys: string[] = [
+      SettingKeys.THEME, SettingKeys.AUTO_START, SettingKeys.AUTO_ARCHIVE_DAYS,
+      SettingKeys.REMINDER_LEAD, SettingKeys.LOCK_HASH, SettingKeys.HOME_VIEW
+    ];
+    const firstLoad: boolean = !this.prefsLoaded;
+    SettingsDao.getMany(keys)
+      .then((v: string[]) => {
+        this.applyTheme(pickFromList<string>(v[0].length > 0 ? v[0] : THEME_SYSTEM,
+          THEME_OPTIONS, THEME_SYSTEM));
+        this.autoStartEnabled = parseBool(v[1], false);
+        this.autoArchiveDays = pickFromList<number>(parseIntOrDefault(v[2], -1),
+          AUTO_ARCHIVE_OPTIONS, -1);
+        this.reminderLead = pickFromList<number>(parseIntOrDefault(v[3], 5),
+          REMINDER_LEAD_OPTIONS, 5);
+        this.lockHash = v[4];
+        this.homeView = pickFromList<string>(v[5].length > 0 ? v[5] : HOME_VIEW_LIST,
+          HOME_VIEW_OPTIONS, HOME_VIEW_LIST);
+        if (firstLoad && this.lockHash.length > 0) {
+          this.locked = true;
+        }
+        this.prefsLoaded = true;
+        this.reload();
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `load preferences failed: ${err.code} ${err.message}`);
+        this.prefsLoaded = true;
+        this.reload();
+      });
+  }
+
+  private applyTheme(theme: string): void {
+    try {
+      const ctx: Context | undefined = this.getUIContext().getHostContext();
+      if (ctx === undefined) {
+        return;
+      }
+      let mode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+      if (theme === THEME_LIGHT) {
+        mode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      } else if (theme === THEME_DARK) {
+        mode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      }
+      ctx.getApplicationContext().setColorMode(mode);
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.warn(TAG, `setColorMode failed: ${e.code} ${e.message}`);
+    }
+  }
+
+  /** 列表回来之后套用自动化：到点自动开始、到期自动归档（改了的任务写回库） */
+  private applyAutomation(rows: Task[], now: number): Task[] {
+    for (const task of rows) {
+      let changed: boolean = false;
+      if (this.autoStartEnabled && applyAutoStart(task, now)) {
+        changed = true;
+      }
+      if (this.autoArchiveDays >= 0 && isArchiveDue(task, now, this.autoArchiveDays)) {
+        task.archived = true;
+        changed = true;
+      }
+      if (changed) {
+        TaskDao.update(task).catch((err: BusinessError) => {
+          Logger.error(TAG, `automation update task ${task.id} failed: ${err.code} ${err.message}`);
+        });
+      }
+    }
+    return rows;
+  }
+
+  private tryUnlock(): void {
+    if (passcodeDigest(this.lockInput) === this.lockHash) {
+      this.locked = false;
+      this.lockInput = '';
+    } else {
+      showToast(this.getUIContext(), $r('app.string.toast_lock_wrong'));
+    }
   }
 
   aboutToDisappear(): void {
@@ -158,6 +287,9 @@ struct Index {
 
   private reload(): void {
     const token: number = ++this.loadToken;
+    // 每次刷新都重新对钟：没有进行中任务时计时表是停的，tick 会停在很久以前，
+    // 「即将开始」提示用的就是这个 tick，不及时更新会把已经过去的时刻说成「几分钟后」。
+    this.tick = Date.now();
     const range: DayRange = dayRangeOf(this.selectedDayStart);
     // 第三个参数只对「今天」为真：未完成的跨天任务不能从今天的列表里消失，
     // 但它们不该出现在任何一个历史日上（否则每一天都会列出全部未完成任务）
@@ -166,7 +298,7 @@ struct Index {
         if (token !== this.loadToken) {
           return;
         }
-        this.tasks = rows;
+        this.tasks = this.applyAutomation(rows, Date.now());
         this.loaded = true;
         // 用户从详情页点「开始」再返回时，进行中的任务是在这次 reload 之后才出现的。
         // 只在 onPageShow 里判断会漏掉这一路，导致卡片要等下次切页面才出来。
@@ -276,6 +408,53 @@ struct Index {
     return stage !== ProgressStage.NO_BASELINE && stage !== ProgressStage.CLOCK_BACKWARD;
   }
 
+  /** 首页列表显示的任务：今天隐藏已归档的；历史日保留（归档后仍可回溯） */
+  private visibleTasks(): Task[] {
+    if (!this.isToday()) {
+      return this.tasks;
+    }
+    const out: Task[] = [];
+    for (const task of this.tasks) {
+      if (!task.archived) {
+        out.push(task);
+      }
+    }
+    return out;
+  }
+
+  /** 首页「时间轴」展示模式下按时间排好的任务 */
+  private homeTimelineTasks(): Task[] {
+    const range: DayRange = dayRangeOf(this.selectedDayStart);
+    return timelineTasks(this.visibleTasks(), range.start, range.end);
+  }
+
+  private homeTimeLabel(task: Task): string {
+    if (task.planStartTime <= 0) {
+      return '';
+    }
+    const full: string = formatDateTime(task.planStartTime);
+    return full.length >= 16 ? full.substring(11, 16) : full;
+  }
+
+  private upcomingInfo(): UpcomingInfo | null {
+    return nextUpcoming(this.tasks, this.tick, this.reminderLead);
+  }
+
+  private upcomingKind(): number {
+    const info: UpcomingInfo | null = this.upcomingInfo();
+    return info === null ? -1 : info.kind;
+  }
+
+  private upcomingTitle(): string {
+    const info: UpcomingInfo | null = this.upcomingInfo();
+    return info === null ? '' : info.task.title;
+  }
+
+  private upcomingMinutes(): number {
+    const info: UpcomingInfo | null = this.upcomingInfo();
+    return info === null ? 0 : info.minutesLeft;
+  }
+
   private focusIsOver(): boolean {
     return this.focusProgress().stage === ProgressStage.OVER;
   }
@@ -362,11 +541,27 @@ struct Index {
     }
     // 守卫在 TaskFlow 里：已完成的任务返回 false，不落库也不刷新，
     // 避免「连点两下把结束时间推后」这类静默错误
-    if (!applyComplete(task, Date.now())) {
+    const now: number = Date.now();
+    if (!applyComplete(task, now)) {
       return;
     }
+    const next: Task | null = nextOccurrence(task, now);
     TaskDao.update(task)
       .then(() => {
+        if (next !== null) {
+          TaskDao.insert(next)
+            .then((rowId: number) => {
+              TagDao.copyTaskTags(task.id, rowId).catch((e: BusinessError) => {
+                Logger.warn(TAG, `copy tags to next occurrence failed: ${e.code} ${e.message}`);
+              });
+              this.reload();
+            })
+            .catch((e: BusinessError) => {
+              Logger.error(TAG, `insert next occurrence failed: ${e.code} ${e.message}`);
+              this.reload();
+            });
+          return;
+        }
         this.reload();
       })
       .catch((err: BusinessError) => {
@@ -388,7 +583,7 @@ struct Index {
    */
   private keyOf(task: Task): string {
     return `${task.id}:${task.status}:${task.title}:${task.estimatedMinutes}:${task.priority}:`
-      + `${task.actualStartTime}:${task.actualEndTime}:${task.deadline}`;
+      + `${task.actualStartTime}:${task.actualEndTime}:${task.deadline}:${task.pinned}:${task.starred}`;
   }
 
   private openDetail(taskId: number): void {
@@ -434,6 +629,22 @@ struct Index {
    */
   private openSearch(): void {
     this.pathStack.pushPathByName(ROUTE_SEARCH, new TaskRouteParam(0));
+  }
+
+  private openTimeline(): void {
+    this.pathStack.pushPathByName(ROUTE_TIMELINE, new TaskRouteParam(0));
+  }
+
+  private openBatch(): void {
+    this.pathStack.pushPathByName(ROUTE_BATCH, new TaskRouteParam(0));
+  }
+
+  private openTags(): void {
+    this.pathStack.pushPathByName(ROUTE_TAGS, new TaskRouteParam(0));
+  }
+
+  private openSettings(): void {
+    this.pathStack.pushPathByName(ROUTE_SETTINGS, new TaskRouteParam(0));
   }
 
   /**
@@ -487,6 +698,27 @@ struct Index {
       // 本来就调 this.reload()，与是谁压的栈无关，搜索页自己那条刷新链是自足的
       // （它靠 onWillShow 自查，见 SearchPage 的注释）。
       SearchPage({ pathStack: this.pathStack })
+    } else if (name === ROUTE_TIMELINE) {
+      TimelinePage({
+        pathStack: this.pathStack,
+        onChanged: () => {
+          this.reload();
+        }
+      })
+    } else if (name === ROUTE_BATCH) {
+      BatchPage({
+        onChanged: () => {
+          this.reload();
+        }
+      })
+    } else if (name === ROUTE_TAGS) {
+      TagManagePage()
+    } else if (name === ROUTE_SETTINGS) {
+      SettingsPage({
+        onChanged: () => {
+          this.loadPreferences();
+        }
+      })
     }
   }
 
@@ -728,9 +960,170 @@ struct Index {
     .margin({ bottom: $r('app.float.spacing_medium') })
   }
 
+  /** 首页的时间轴展示模式（设置里可切换）：按预计开始时间排，显示时间列与时长 */
+  @Builder
+  HomeTimeline() {
+    List() {
+      ForEach(this.homeTimelineTasks(), (task: Task) => {
+        ListItem() {
+          Row() {
+            if (task.planStartTime > 0) {
+              Text(this.homeTimeLabel(task))
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.accent'))
+                .width('24%')
+            } else {
+              Text($r('app.string.timeline_unscheduled'))
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.text_tertiary'))
+                .width('24%')
+            }
+            Column() {
+              Text(task.title)
+                .fontSize($r('app.float.font_body'))
+                .fontColor($r('app.color.text_primary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Text(durationText(task.estimatedMinutes))
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+                .margin({ top: $r('app.float.spacing_xsmall') })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .padding($r('app.float.spacing_large'))
+          .backgroundColor($r('app.color.card_background'))
+          .borderRadius($r('app.float.radius_card'))
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.openDetail(task.id);
+          })
+        }
+        .margin({ bottom: $r('app.float.spacing_small') })
+      }, (task: Task) => `htl-${task.id}-${task.title}-${task.planStartTime}-${task.status}`)
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .scrollBar(BarState.Off)
+  }
+
+  /** 即将开始 / 即将截止提示条（应用内提醒，不依赖系统通知） */
+  @Builder
+  UpcomingBanner() {
+    if (this.upcomingInfo() !== null) {
+      Row() {
+        Text(this.upcomingKind() === UpcomingKind.START
+          ? $r('app.string.reminder_upcoming_title') : $r('app.string.reminder_due_soon'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor($r('app.color.accent'))
+          .margin({ right: $r('app.float.spacing_small') })
+        Text(this.upcomingTitle())
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text(durationText(this.upcomingMinutes()))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.deviation_over'))
+        Text(this.upcomingKind() === UpcomingKind.START
+          ? $r('app.string.reminder_starts_in') : $r('app.string.reminder_due_in'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor($r('app.color.text_secondary'))
+          .margin({ left: $r('app.float.spacing_xsmall') })
+      }
+      .width('100%')
+      .padding($r('app.float.spacing_medium'))
+      .backgroundColor($r('app.color.card_background'))
+      .borderRadius($r('app.float.radius_card'))
+      .alignItems(VerticalAlign.Center)
+      .margin({ bottom: $r('app.float.spacing_medium') })
+    }
+  }
+
+  /** 首页快捷入口：时间轴 / 批量 / 标签 / 设置 */
+  @Builder
+  QuickEntries() {
+    Row() {
+      Text($r('app.string.entry_timeline'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .padding({ right: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.openTimeline();
+        })
+      Text($r('app.string.entry_batch'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .padding({ right: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.openBatch();
+        })
+      Text($r('app.string.entry_tags'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .padding({ right: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.openTags();
+        })
+      Text($r('app.string.entry_settings'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .onClick(() => {
+          this.openSettings();
+        })
+    }
+    .width('100%')
+    .margin({ bottom: $r('app.float.spacing_medium') })
+  }
+
+  /** 锁屏遮罩：设置过应用锁口令时盖在整个页面之上 */
+  @Builder
+  LockScreen() {
+    Column() {
+      Text($r('app.string.lock_title'))
+        .fontSize($r('app.float.font_title'))
+        .fontColor($r('app.color.text_primary'))
+        .margin({ bottom: $r('app.float.spacing_medium') })
+      Text($r('app.string.lock_hint'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .margin({ bottom: $r('app.float.spacing_medium') })
+      TextInput({ text: this.lockInput, placeholder: $r('app.string.placeholder_lock_input') })
+        .type(InputType.Password)
+        .maxLength(6)
+        .height($r('app.float.height_input'))
+        .onChange((value: string) => {
+          this.lockInput = value;
+        })
+      Button($r('app.string.action_unlock'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .margin({ top: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.tryUnlock();
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding($r('app.float.spacing_xlarge'))
+    .backgroundColor($r('app.color.page_background'))
+  }
+
   build() {
-    Navigation(this.pathStack) {
+    Stack() {
+      Navigation(this.pathStack) {
       Column() {
+        if (this.isToday()) {
+          this.QuickEntries()
+          this.UpcomingBanner()
+        }
+
         // 进行中的任务排在最上面：它是此刻唯一还在变化的东西。
         // 只在今天显示 —— 历史日的列表里完全可能含「那天创建、至今没做完」的任务，
         // 而「已用/还剩」是此刻的进度，把它贴到一个过去的日子上就是在编造历史。
@@ -738,11 +1131,13 @@ struct Index {
           this.RunningCard()
         }
 
-        if (this.loaded && this.tasks.length === 0) {
+        if (this.loaded && this.visibleTasks().length === 0) {
           this.EmptyState()
+        } else if (this.homeView === HOME_VIEW_TIMELINE) {
+          this.HomeTimeline()
         } else {
           List() {
-            ForEach(this.tasks, (task: Task) => {
+            ForEach(this.visibleTasks(), (task: Task) => {
               ListItem() {
                 TaskListItem({
                   title: task.title,
@@ -751,7 +1146,9 @@ struct Index {
                   priority: task.priority,
                   completedLate: task.isCompletedLate(),
                   deviationKind: calcDeviation(task.estimatedMinutes, task.actualStartTime, task.actualEndTime).kind,
-                  diffMinutes: calcDeviation(task.estimatedMinutes, task.actualStartTime, task.actualEndTime).diffMinutes
+                  diffMinutes: calcDeviation(task.estimatedMinutes, task.actualStartTime, task.actualEndTime).diffMinutes,
+                  pinned: task.pinned,
+                  starred: task.starred
                 })
               }
               .margin({ bottom: $r('app.float.spacing_medium') })
@@ -797,5 +1194,12 @@ struct Index {
     }
     .title(this.DaySwitcher)
     .navDestination(this.PageMap)
+
+      if (this.locked) {
+        this.LockScreen()
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }

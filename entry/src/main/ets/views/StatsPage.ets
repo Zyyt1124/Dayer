@@ -14,6 +14,7 @@ import {
   WINDOW_WEEK
 } from '../common/TaskStats';
 import { Advice, buildReview, ReviewResult } from '../common/ReviewAdvice';
+import { Achievement, computeAchievements } from '../common/Achievements';
 import { CoachStats, computeCoachStats } from '../common/CoachStats';
 import { CoachCalibration, computeCoachCalibration } from '../common/CoachCalibration';
 import { adviceChipText, adviceSentence, categoryText, durationText, ratioText } from '../model/TaskConstants';
@@ -23,6 +24,28 @@ import { TaskDao } from '../data/TaskDao';
 import { CoachFeedbackDao } from '../data/CoachFeedbackDao';
 
 const TAG: string = 'StatsPage';
+
+function achievementText(code: string): Resource {
+  if (code === 'first_task') {
+    return $r('app.string.ach_first_task');
+  }
+  if (code === 'ten_tasks') {
+    return $r('app.string.ach_ten_tasks');
+  }
+  if (code === 'streak_3') {
+    return $r('app.string.ach_streak_3');
+  }
+  if (code === 'streak_7') {
+    return $r('app.string.ach_streak_7');
+  }
+  if (code === 'accurate_5') {
+    return $r('app.string.ach_accurate_5');
+  }
+  if (code === 'timing_10') {
+    return $r('app.string.ach_timing_10');
+  }
+  return $r('app.string.ach_punctual_5');
+}
 
 /**
  * 窗口 → 文案。写成 if/else 而不是查表：$r('app.string.xxx') 的 key 必须是字符串字面量，
@@ -111,12 +134,37 @@ export struct StatsPage {
   @State calibrationLoaded: boolean = false;
   private calibrationToken: number = 0;
 
+  /** 成就（全历史推导，不落库）。与其余全历史卡一样自带一次查询与令牌 */
+  @State achievements: Achievement[] = [];
+  @State achievementsLoaded: boolean = false;
+  private achievementsToken: number = 0;
+
   aboutToAppear(): void {
     this.now = Date.now();
     this.reload();
     this.reloadReview();
     this.reloadCoach();
     this.reloadCalibration();
+    this.reloadAchievements();
+  }
+
+  private reloadAchievements(): void {
+    const token: number = ++this.achievementsToken;
+    const range: DayRange = statsWindow(this.now, WINDOW_ALL);
+    TaskDao.queryByRange(range.start, range.end)
+      .then((rows: Task[]) => {
+        if (token !== this.achievementsToken) {
+          return;
+        }
+        this.achievements = computeAchievements(rows);
+        this.achievementsLoaded = true;
+      })
+      .catch((err: BusinessError) => {
+        if (token !== this.achievementsToken) {
+          return;
+        }
+        Logger.error(TAG, `achievements query failed: ${err.code} ${err.message}`);
+      });
   }
 
   private reload(): void {
@@ -880,6 +928,55 @@ export struct StatsPage {
     .padding($r('app.float.spacing_xlarge'))
   }
 
+  /** 成就卡：全历史推导，放在页签 if/else 之外 */
+  @Builder
+  AchievementsCard() {
+    Column() {
+      Text($r('app.string.stats_achievements'))
+        .fontSize($r('app.float.font_subtitle'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_medium') })
+
+      ForEach(this.achievements, (item: Achievement) => {
+        Row() {
+          Text(item.unlocked ? $r('app.string.ach_unlocked') : $r('app.string.ach_locked'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor(item.unlocked ? $r('app.color.card_background') : $r('app.color.text_tertiary'))
+            .backgroundColor(item.unlocked ? $r('app.color.accent') : $r('app.color.tag_background'))
+            .borderRadius($r('app.float.radius_tag'))
+            .padding({
+              left: $r('app.float.spacing_small'),
+              right: $r('app.float.spacing_small'),
+              top: $r('app.float.spacing_xsmall'),
+              bottom: $r('app.float.spacing_xsmall')
+            })
+            .margin({ right: $r('app.float.spacing_small') })
+
+          Text(achievementText(item.code))
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_primary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Text($r('app.string.ach_progress', item.progress, item.target))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .margin({ bottom: $r('app.float.spacing_small') })
+      }, (item: Achievement) => `ach-${item.code}-${item.progress}-${item.unlocked}`)
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: $r('app.float.spacing_large') })
+  }
+
   build() {
     NavDestination() {
       Scroll() {
@@ -927,6 +1024,10 @@ export struct StatsPage {
           if (this.calibrationLoaded && this.calibration.adoptedReady) {
             this.CalibrationCard()
           }
+
+          if (this.achievementsLoaded) {
+            this.AchievementsCard()
+          }
         }
         .width('100%')
         .padding($r('app.float.spacing_large'))
@@ -946,6 +1047,7 @@ export struct StatsPage {
       this.reloadReview();
       this.reloadCoach();
       this.reloadCalibration();
+      this.reloadAchievements();
     })
   }
 }

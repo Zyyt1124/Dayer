@@ -1,4 +1,4 @@
-import { DayRange, shiftDays, startOfToday, startOfTomorrow } from './TimeUtil';
+import { DayRange, dayRangeOf, shiftDays, startOfToday, startOfTomorrow } from './TimeUtil';
 import { Task } from '../model/Task';
 
 /**
@@ -59,6 +59,10 @@ export const SEARCH_ALL: number = 0;
 export const SEARCH_TODAY: number = 1;
 /** 近7天：**滚动**窗口（含今天在内往前推 7 个日历天） */
 export const SEARCH_7D: number = 2;
+/** 明日：明天的整个日历日 [明日零点, 后天零点) —— 与「明日规划」配合 */
+export const SEARCH_TOMORROW: number = 3;
+/** 自定义日期：某一个指定日历日，日期由页面通过 customDayStart 传入 */
+export const SEARCH_CUSTOM: number = 4;
 
 /**
  * 「这一维不限」的哨兵，四个维度共用。
@@ -73,13 +77,17 @@ export class TaskFilter {
   status: number;
   priority: number;
   categoryId: number;
+  /** 只看星标任务（需求 一.2「星标任务可单独筛选查看」） */
+  starredOnly: boolean;
 
   constructor(keyword: string = '', status: number = FILTER_ANY,
-    priority: number = FILTER_ANY, categoryId: number = FILTER_ANY) {
+    priority: number = FILTER_ANY, categoryId: number = FILTER_ANY,
+    starredOnly: boolean = false) {
     this.keyword = keyword;
     this.status = status;
     this.priority = priority;
     this.categoryId = categoryId;
+    this.starredOnly = starredOnly;
   }
 }
 
@@ -94,7 +102,7 @@ export class TaskFilter {
  * SEARCH_ALL 的左边界取 0，沿用「时间戳 0 = 未设置」的哨兵约定；它与
  * statsWindow(now, WINDOW_ALL) 必须逐毫秒相同（单测里有跨模块的交叉断言）。
  */
-export function searchWindow(now: number, window: number): DayRange {
+export function searchWindow(now: number, window: number, customDayStart: number = 0): DayRange {
   const end: number = startOfTomorrow(now);
   if (window === SEARCH_TODAY) {
     return new DayRange(startOfToday(now), end);
@@ -103,6 +111,12 @@ export function searchWindow(now: number, window: number): DayRange {
     // -6 不是 -7：含今天在内共 7 个日历天。平移必须走 shiftDays（按日历天），
     // TimeUtil 刻意不提供 MS_PER_DAY 就是防这个。
     return new DayRange(shiftDays(startOfToday(now), -6), end);
+  }
+  if (window === SEARCH_TOMORROW) {
+    return dayRangeOf(shiftDays(startOfToday(now), 1));
+  }
+  if (window === SEARCH_CUSTOM && customDayStart > 0) {
+    return dayRangeOf(customDayStart);
   }
   return new DayRange(0, end);
 }
@@ -133,6 +147,9 @@ function matches(task: Task, needle: string, filter: TaskFilter): boolean {
     return false;
   }
   if (filter.categoryId !== FILTER_ANY && task.categoryId !== filter.categoryId) {
+    return false;
+  }
+  if (filter.starredOnly && !task.starred) {
     return false;
   }
   if (needle.length === 0) {
@@ -179,7 +196,8 @@ export function isFilterActive(filter: TaskFilter): boolean {
   }
   return filter.status !== FILTER_ANY
     || filter.priority !== FILTER_ANY
-    || filter.categoryId !== FILTER_ANY;
+    || filter.categoryId !== FILTER_ANY
+    || filter.starredOnly;
 }
 
 /**
@@ -213,6 +231,9 @@ export function activeFilterCount(filter: TaskFilter, range: number): number {
     count++;
   }
   if (filter.categoryId !== FILTER_ANY) {
+    count++;
+  }
+  if (filter.starredOnly) {
     count++;
   }
   return count;
