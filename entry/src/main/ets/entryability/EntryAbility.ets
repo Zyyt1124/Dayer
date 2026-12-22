@@ -21,6 +21,12 @@ export default class EntryAbility extends UIAbility {
     // Main window is created, set main page for this ability
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
 
+    // 应用级前后台标志。只有 UIAbility 的 onForeground/onBackground 能直接对应「切出去/切回来」，
+    // 页面通过 @StorageLink('appForeground') + @Watch 订阅：切后台停掉 30 秒的计时表，
+    // 回前台立刻重新对钟并拉一次库，不必等下一个 tick。
+    // ⚠️ key 字符串必须与 TaskDetailPage.ets 里的 @StorageLink 一致。
+    AppStorage.setOrCreate<boolean>('appForeground', true);
+
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
@@ -44,10 +50,12 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    AppStorage.setOrCreate<boolean>('appForeground', true);
   }
 
   onBackground(): void {
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    AppStorage.setOrCreate<boolean>('appForeground', false);
   }
 }

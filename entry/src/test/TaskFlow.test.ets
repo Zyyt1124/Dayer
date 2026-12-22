@@ -6,6 +6,7 @@ import {
   applyUndoComplete,
   applyMarkUnfinished,
   applySetActualDuration,
+  applyRestartTiming,
   isSettled,
   MAX_ACTUAL_MINUTES
 } from '../main/ets/common/TaskFlow';
@@ -327,6 +328,69 @@ export default function taskFlowTest() {
 
       applySetActualDuration(task, 30);
       expect(task.isCompletedLate()).assertTrue();
+    });
+
+    // ---- 时钟回拨后的恢复：按现在重新计时 ----
+
+    it('applyRestartTiming_resets_a_future_start_to_now', 0, () => {
+      // 起点落在未来（设备时间被调过）时，原来的起点不可信，改成 now 让计时重新可用
+      const task: Task = new Task();
+      applyStart(task, T0 + 30 * MINUTE);
+
+      const changed: boolean = applyRestartTiming(task, T0);
+      expect(changed).assertTrue();
+      expect(task.actualStartTime).assertEqual(T0);
+      expect(task.status).assertEqual(TaskStatus.IN_PROGRESS);
+    });
+
+    it('applyRestartTiming_rejects_a_normal_running_task', 0, () => {
+      // 普通进行中的任务绝不能走这条路：误点一下就会把已经跑了很久的计时清零
+      const task: Task = new Task();
+      applyStart(task, T0);
+
+      const changed: boolean = applyRestartTiming(task, T0 + 10 * MINUTE);
+      expect(changed).assertFalse();
+      expect(task.actualStartTime).assertEqual(T0);
+    });
+
+    it('applyRestartTiming_rejects_start_equal_to_now', 0, () => {
+      const task: Task = new Task();
+      applyStart(task, T0);
+
+      expect(applyRestartTiming(task, T0)).assertFalse();
+      expect(task.actualStartTime).assertEqual(T0);
+    });
+
+    it('applyRestartTiming_rejects_non_running_tasks', 0, () => {
+      const notStarted: Task = new Task();
+      notStarted.actualStartTime = T0 + 30 * MINUTE;
+      expect(applyRestartTiming(notStarted, T0)).assertFalse();
+      expect(notStarted.actualStartTime).assertEqual(T0 + 30 * MINUTE);
+
+      const completed: Task = new Task();
+      applyStart(completed, T0 + 30 * MINUTE);
+      applyComplete(completed, T0 + 40 * MINUTE);
+      expect(applyRestartTiming(completed, T0)).assertFalse();
+      expect(completed.actualStartTime).assertEqual(T0 + 30 * MINUTE);
+
+      const unfinished: Task = new Task();
+      applyStart(unfinished, T0 + 30 * MINUTE);
+      applyMarkUnfinished(unfinished, T0 + 40 * MINUTE);
+      expect(applyRestartTiming(unfinished, T0)).assertFalse();
+      expect(unfinished.actualStartTime).assertEqual(T0 + 30 * MINUTE);
+    });
+
+    it('applyRestartTiming_clears_a_stale_end_time', 0, () => {
+      // 进行中却带着结束时间是矛盾数据；不清理的话下次完成会算出「结束早于开始」的假异常
+      const task: Task = new Task();
+      task.actualStartTime = T0 + 30 * MINUTE;
+      task.actualEndTime = T0 + 31 * MINUTE;
+      task.status = TaskStatus.IN_PROGRESS;
+
+      const changed: boolean = applyRestartTiming(task, T0);
+      expect(changed).assertTrue();
+      expect(task.actualStartTime).assertEqual(T0);
+      expect(task.actualEndTime).assertEqual(0);
     });
   });
 }

@@ -8,7 +8,7 @@ import {
   ProgressResult,
   ProgressStage
 } from '../common/TaskProgress';
-import { applyComplete, applyMarkUnfinished, applySetActualDuration, applyStart, applyUndoComplete } from '../common/TaskFlow';
+import { applyComplete, applyMarkUnfinished, applyRestartTiming, applySetActualDuration, applyStart, applyUndoComplete } from '../common/TaskFlow';
 import { deviationColor, deviationLabelText, durationText, statusText, QUICK_MINUTES } from '../model/TaskConstants';
 import { Task, TaskStatus } from '../model/Task';
 import { ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
@@ -58,6 +58,17 @@ export struct TaskDetailPage {
   /** 计时器句柄，-1 表示没开（setInterval 的 id 从 0 起） */
   private tickerId: number = -1;
 
+  /**
+   * 应用是否在前台，由 EntryAbility 在 onForeground/onBackground 里写入 AppStorage。
+   *
+   * 切后台时停表（没人看，没必要每 30 秒醒一次）；回到前台立刻对钟并重新拉一次库 ——
+   * 不能指望 onWillShow：它是导航生命周期，不保证跟着应用前后台切换触发。
+   * ⚠️ 字符串 key 必须与 EntryAbility.ets 里 setOrCreate 的 key 一致。
+   */
+  @StorageLink('appForeground') @Watch('onAppForegroundChange') appForeground: boolean = true;
+  /** 本页当前是否在栈顶可见（由 onWillShow / onWillHide 维护），防止被盖住时回前台误启计时表 */
+  private visibleOnScreen: boolean = false;
+
   aboutToAppear(): void {
     this.now = Date.now();
     this.load();
@@ -70,6 +81,19 @@ export struct TaskDetailPage {
   // NavDestination 没有 onPageShow/onPageHide，用 onWillShow/onWillHide
   // （@since 12，Callback<void>）。刻意不用 onShown/onHidden：它们的回调参数类型
   // VisibilityChangeReason 的枚举成员是 @since 21，超出本工程的 API 15。
+
+  private onAppForegroundChange(): void {
+    if (!this.appForeground) {
+      this.stopLiveTick();
+      return;
+    }
+    // 回前台：立刻用新的墙上时钟重算一次。只有本页可见时才 load（会顺带重启计时表）——
+    // 若正被编辑页压在下面，onWillShow 回来时会自己 load + syncLiveTick。
+    this.now = Date.now();
+    if (this.visibleOnScreen) {
+      this.load();
+    }
+  }
 
   private startLiveTick(): void {
     // 幂等：onWillShow 每次进来都调，重复开表会丢掉前一个句柄、再也停不掉
@@ -177,10 +201,17 @@ export struct TaskDetailPage {
       : $r('app.string.label_actual_time');
   }
 
-  /** 第二栏的数值。计时中是已用时长，结束后才是实际耗时或结论 */
+  /**
+   * 第二栏的数值。计时中是已用时长，结束后才是实际耗时或结论。
+   * 时钟回拨时显示「—」：此时算出来的任何分钟数都不可信，不如不显示。
+   */
   private actualColumnText(): Resource {
     if (this.isRunning()) {
-      return durationText(this.liveProgress().elapsedMinutes);
+      const progress: ProgressResult = this.liveProgress();
+      if (progress.stage === ProgressStage.CLOCK_BACKWARD) {
+        return $r('app.string.progress_unavailable');
+      }
+      return durationText(progress.elapsedMinutes);
     }
     return this.hasDeviationNumber()
       ? durationText(this.deviation().actualMinutes)
@@ -208,6 +239,9 @@ export struct TaskDetailPage {
   private deviationColumnText(): Resource {
     if (this.isRunning()) {
       const progress: ProgressResult = this.liveProgress();
+      if (progress.stage === ProgressStage.CLOCK_BACKWARD) {
+        return $r('app.string.progress_unavailable');
+      }
       return progress.stage === ProgressStage.OVER
         ? durationText(Math.abs(progress.remainingMinutes))
         : durationText(progress.remainingMinutes);
@@ -219,8 +253,9 @@ export struct TaskDetailPage {
 
   private deviationColumnColor(): Resource {
     if (this.isRunning()) {
-      // 计时中不是好坏评价，超时了才转暖色
-      return this.liveProgress().stage === ProgressStage.OVER
+      // 计时中不是好坏评价，超时了才转暖色；时钟异常也用暖色把它标出来
+      const stage: ProgressStage = this.liveProgress().stage;
+      return stage === ProgressStage.OVER || stage === ProgressStage.CLOCK_BACKWARD
         ? $r('app.color.deviation_over')
         : $r('app.color.accent');
     }
@@ -267,6 +302,16 @@ export struct TaskDetailPage {
 
   private onMarkUnfinished(): void {
     if (applyMarkUnfinished(this.task, Date.now())) {
+      this.persist();
+    }
+  }
+
+  /**
+   * 时钟异常后的恢复动作：以现在为新起点重新计时。
+   * 守卫在 TaskFlow.applyRestartTiming 里 —— 只在起点落在未来时才会真的改动。
+   */
+  private onRestartTiming(): void {
+    if (applyRestartTiming(this.task, Date.now())) {
       this.persist();
     }
   }
@@ -408,13 +453,18 @@ export struct TaskDetailPage {
       .width('100%')
 
       // 计时中把「已用 / 预计」画成条。三栏数字要一个个读，条形是一眼就能看出还剩多少，
-      // 而这一屏最该被一眼看到的恰恰就是「还剩多少」。
+      // 而这一屏最该被一眼看到的恰恰就是「还剩多少」。时钟异常时不画条（数字是「—」），
+      // 换成原因说明 + 恢复按钮。
       if (this.isRunning()) {
-        Progress({ value: this.liveProgress().percent, total: 100, type: ProgressType.Linear })
-          .color(this.deviationColumnColor())
-          .backgroundColor($r('app.color.tag_background'))
-          .width('100%')
-          .margin({ top: $r('app.float.spacing_large') })
+        if (this.liveProgress().stage === ProgressStage.CLOCK_BACKWARD) {
+          this.ClockAnomalyNotice()
+        } else {
+          Progress({ value: this.liveProgress().percent, total: 100, type: ProgressType.Linear })
+            .color(this.deviationColumnColor())
+            .backgroundColor($r('app.color.tag_background'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_large') })
+        }
       }
     }
     .width('100%')
@@ -422,6 +472,31 @@ export struct TaskDetailPage {
     .backgroundColor($r('app.color.card_background'))
     .borderRadius($r('app.float.radius_card'))
     .margin({ bottom: $r('app.float.spacing_large') })
+  }
+
+  /**
+   * 计时起点晚于当前时间（设备时钟被回拨）时的说明与恢复动作。
+   * 无参数 @Builder；只在 MetricRow 里、阶段为 CLOCK_BACKWARD 时渲染。
+   */
+  @Builder
+  ClockAnomalyNotice() {
+    Column() {
+      Text($r('app.string.progress_clock_backward_hint'))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.deviation_over'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_medium') })
+
+      Button($r('app.string.action_restart_timing'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .onClick(() => {
+          this.onRestartTiming();
+        })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .margin({ top: $r('app.float.spacing_large') })
   }
 
   /**
@@ -681,12 +756,14 @@ export struct TaskDetailPage {
     .onWillShow(() => {
       // onWillShow 是 Callback<void>（@since 12）。刻意不用 onShown：
       // 它的回调参数类型 VisibilityChangeReason 的枚举成员是 @since 21，超出本工程的 API 15。
+      this.visibleOnScreen = true;
       this.now = Date.now();
       this.load();
     })
     .onWillHide(() => {
       // 看不见了就停表：一个每 30 秒醒一次、又没人看的定时器只是白耗电。
       // 下一次 onWillShow 会经 load() → syncLiveTick() 重新判断该不该开。
+      this.visibleOnScreen = false;
       this.stopLiveTick();
     })
   }

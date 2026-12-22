@@ -8,6 +8,7 @@ import {
   formatDate,
   isSameDay,
   shiftDays,
+  shouldFollowToday,
   startOfDay
 } from '../common/TimeUtil';
 import {
@@ -96,8 +97,17 @@ struct Index {
 
   /** @Entry 页面才有页面生命周期；计时器只在页面可见时走 */
   onPageShow(): void {
+    const now: number = Date.now();
+    const followToday: boolean = shouldFollowToday(this.selectedDayStart, this.tick, now);
     this.visible = true;
-    this.tick = Date.now();
+    this.tick = now;
+    if (followToday) {
+      // 离开时在看今天，回来已经跨过零点：首页要跟着回到新的今天并重查。
+      // 不这么做的话 isToday() 会变假，计时表被停掉，正在进行的任务看起来像冻结在昨天。
+      this.selectedDayStart = startOfDay(now);
+      this.reload();
+      return;
+    }
     this.syncTicker();
   }
 
@@ -210,7 +220,15 @@ struct Index {
     this.tickerId = setInterval(() => {
       // 整个 tick 里只做这一件事：不查库、不算偏差结论。
       // 每 30 秒发一次查询既没必要，也会让列表看起来在闪。
-      this.tick = Date.now();
+      const now: number = Date.now();
+      if (shouldFollowToday(this.selectedDayStart, this.tick, now)) {
+        // 前台停留跨过零点：与 onPageShow 同一条规则，跟着回到新的今天
+        this.tick = now;
+        this.selectedDayStart = startOfDay(now);
+        this.reload();
+        return;
+      }
+      this.tick = now;
     }, LIVE_TICK_MS);
   }
 
@@ -248,8 +266,14 @@ struct Index {
     return calcProgress(task.estimatedMinutes, task.actualStartTime, this.tick);
   }
 
+  /** 时钟回拨：算不出可信的已用/剩余，卡片上要换成原因说明而不是一条 0% 的进度条 */
+  private focusClockBackward(): boolean {
+    return this.focusProgress().stage === ProgressStage.CLOCK_BACKWARD;
+  }
+
   private focusHasBaseline(): boolean {
-    return this.focusProgress().stage !== ProgressStage.NO_BASELINE;
+    const stage: ProgressStage = this.focusProgress().stage;
+    return stage !== ProgressStage.NO_BASELINE && stage !== ProgressStage.CLOCK_BACKWARD;
   }
 
   private focusIsOver(): boolean {
@@ -625,7 +649,14 @@ struct Index {
         // 没点开始或没填预估就算不出进度。这时只显示标题，不画进度条 ——
         // 画一条恒为 0 的条比不画更糟：用户会读成「一点没动」，
         // 而事实是「这个任务算不出进度」，两者该说的话不一样。
-        if (this.focusHasBaseline()) {
+        // 时钟回拨同理：数字不可信，改成一句原因（点开卡片进详情可重新计时）。
+        if (this.focusClockBackward()) {
+          Text($r('app.string.progress_clock_backward_hint'))
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.deviation_over'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_medium') })
+        } else if (this.focusHasBaseline()) {
           Progress({ value: this.focusPercent(), total: 100, type: ProgressType.Linear })
             .color(this.focusIsOver() ? $r('app.color.deviation_over') : $r('app.color.accent'))
             .backgroundColor($r('app.color.tag_background'))

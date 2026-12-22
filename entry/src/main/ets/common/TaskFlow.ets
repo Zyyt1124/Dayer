@@ -129,3 +129,27 @@ export function applySetActualDuration(task: Task, minutes: number): boolean {
   task.actualEndTime = anchor;
   return true;
 }
+
+/**
+ * 按现在重新计时 —— 设备时钟被回拨（起点落在未来）时的恢复动作。
+ *
+ * 只有「进行中 + 起点晚于 now」才允许：此时原来的起点已不可信（计时只会一直卡在 0），
+ * 把起点改成 now 让计时重新可用。普通进行中的任务不走这条路（返回 false），
+ * 否则用户误点一下就会把已经跑了很久的计时清零。
+ *
+ * 不改变状态；顺手清掉可能残留的 actualEndTime —— 进行中带着结束时间是矛盾数据，
+ * 留着它会让下一次完成时算出一个「结束早于开始」的假异常。
+ *
+ * @returns 是否真的改动了
+ */
+export function applyRestartTiming(task: Task, now: number): boolean {
+  if (task.status !== TaskStatus.IN_PROGRESS) {
+    return false;
+  }
+  if (task.actualStartTime <= now) {
+    return false;
+  }
+  task.actualStartTime = now;
+  task.actualEndTime = 0;
+  return true;
+}

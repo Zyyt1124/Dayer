@@ -145,6 +145,20 @@ export function isSameDay(a: number, b: number): boolean {
   return startOfDay(a) === startOfDay(b);
 }
 
+/**
+ * 页面重新显示（切回前台 / 从别的页返回）时，首页是否该跟着跳回「今天」。
+ *
+ * 只在「离开前正在看今天」且「期间跨过了本地日界」时为真：
+ * - 离开前看的是历史日 → 永远 false（用户是在主动回溯，不能被拽回今天）；
+ * - 同一天内回来 → false（什么都不用动）。
+ *
+ * 抽成纯函数是为了能逐条断言：这个判断错了，首页会在跨零点后停在昨天，
+ * 而且那一刻 isToday() 变假、计时器也会停 —— 正在进行的任务看起来像冻结了。
+ */
+export function shouldFollowToday(viewedDayStart: number, lastTick: number, now: number): boolean {
+  return isSameDay(viewedDayStart, lastTick) && !isSameDay(lastTick, now);
+}
+
 /** 一天的半开区间 [start, end)。用 class 而非对象字面量，规避 arkts-no-untyped-obj-literals */
 export class DayRange {
   start: number;

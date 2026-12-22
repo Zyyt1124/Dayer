@@ -26,7 +26,7 @@ export const WARN_RATIO: number = 0.8;
  */
 export const LIVE_TICK_MS: number = 30000;
 
-/** 进行中任务的进度阶段 */
+/** 进行中任务的进度阶段。数值只能追加、不能重排 */
 export enum ProgressStage {
   /** 没点过开始，或预估 ≤ 0 —— 算不出进度，不该画进度条 */
   NO_BASELINE = 0,
@@ -35,7 +35,14 @@ export enum ProgressStage {
   /** 到了 80%、还没到 100% —— 纠偏时点一 */
   NEAR_LIMIT = 2,
   /** 已达到预估时长 —— 纠偏时点二 */
-  OVER = 3
+  OVER = 3,
+  /**
+   * 时钟回拨：当前时间早于开始时间，计时起点落在未来。
+   *
+   * 此前这种情况被静默夹成 RUNNING + 已用 0 分钟，界面看起来像计时被重置了，
+   * 用户无从知道数字为什么不走。单独成一种阶段，由界面说明原因并给出「按现在重新计时」。
+   */
+  CLOCK_BACKWARD = 4
 }
 
 /**
@@ -44,17 +51,17 @@ export enum ProgressStage {
  */
 export class ProgressResult {
   stage: ProgressStage;
-  /** 已用分钟，**向下取整**：「已用 12 分钟」不该因为 12 分 59 秒就跳成 13 */
+  /** 已用分钟，**向下取整**：「已用 12 分钟」不该因为 12 分 59 秒就跳成 13。无基准或时钟回拨时恒为 0 */
   elapsedMinutes: number;
   /**
    * 距离预估时长的分钟数，**带符号**：
    * - `> 0`：还剩这么多（**向上取整**，还剩 30 秒显示「还剩 1 分钟」比「还剩 0 分钟」诚实）
    * - `= 0`：恰好等于预估时长的那一瞬（下一跳就会变成负数）
    * - `< 0`：已超出这么多
-   * 无基准时恒为 0。
+   * 无基准或时钟回拨时恒为 0。
    */
   remainingMinutes: number;
-  /** 进度百分比 0..100，上限夹到 100（超时了也不显示 130%），无基准时为 0 */
+  /** 进度百分比 0..100，上限夹到 100（超时了也不显示 130%），无基准或时钟回拨时为 0 */
   percent: number;
 
   constructor(stage: ProgressStage, elapsedMinutes: number, remainingMinutes: number, percent: number) {
@@ -82,9 +89,15 @@ export function calcProgress(estimatedMinutes: number,
     return new ProgressResult(ProgressStage.NO_BASELINE, 0, 0, 0);
   }
 
-  // Date.now() 是墙上时钟，用户把时间往回拨会让 now < actualStartTime。
-  // 夹紧到 0，否则会算出负的已用时间，再喂给 percent 会得到负数。
-  const elapsedMs: number = now > actualStartTime ? now - actualStartTime : 0;
+  // Date.now() 是墙上时钟，用户把时间往回拨（或系统自动校时）会让 now 早于开始时间。
+  // 不能把它当成「已用 0 分钟」继续算 RUNNING —— 那在屏幕上与「刚开始计时」完全一样，
+  // 用户会以为计时被重置了、数字坏了却没有任何解释。单独标成 CLOCK_BACKWARD，
+  // 三个数一律给 0：此时它们都不可信，不给调用方拿去当事实展示的机会。
+  if (now < actualStartTime) {
+    return new ProgressResult(ProgressStage.CLOCK_BACKWARD, 0, 0, 0);
+  }
+
+  const elapsedMs: number = now - actualStartTime;
   const elapsedMinutes: number = Math.floor(elapsedMs / MS_PER_MINUTE);
   const plannedMs: number = estimatedMinutes * MS_PER_MINUTE;
   const percent: number = Math.min(100, Math.floor(elapsedMs * 100 / plannedMs));

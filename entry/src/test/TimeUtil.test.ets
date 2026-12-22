@@ -8,6 +8,7 @@ import {
   startOfDay,
   shiftDays,
   isSameDay,
+  shouldFollowToday,
   DayRange,
   dayRangeOf,
   startOfToday,
@@ -540,6 +541,41 @@ export default function timeUtilTest() {
       for (const anchor of anchors) {
         expect(formatDateTime(anchor).startsWith(formatDate(anchor))).assertTrue();
       }
+    });
+
+    // ---- 切回前台/返回页面时，首页是否跟着回到今天 ----
+
+    it('shouldFollowToday_false_within_the_same_day', 0, () => {
+      const tick: number = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      const now: number = new Date(2026, 5, 10, 18, 0, 0).getTime();
+      expect(shouldFollowToday(startOfDay(tick), tick, now)).assertFalse();
+    });
+
+    it('shouldFollowToday_true_when_viewing_today_and_the_day_rolled_over', 0, () => {
+      const tick: number = new Date(2026, 5, 10, 23, 50, 0).getTime();
+      const now: number = new Date(2026, 5, 11, 0, 5, 0).getTime();
+      expect(shouldFollowToday(startOfDay(tick), tick, now)).assertTrue();
+    });
+
+    it('shouldFollowToday_true_at_the_exact_midnight_boundary', 0, () => {
+      const tick: number = new Date(2026, 5, 10, 23, 59, 59, 999).getTime();
+      const now: number = new Date(2026, 5, 11, 0, 0, 0, 0).getTime();
+      expect(shouldFollowToday(startOfDay(tick), tick, now)).assertTrue();
+    });
+
+    it('shouldFollowToday_false_when_viewing_a_history_day_across_midnight', 0, () => {
+      // 用户主动翻到历史日在看，哪怕过了零点也不能把他拽回今天
+      const tick: number = new Date(2026, 5, 10, 23, 50, 0).getTime();
+      const now: number = new Date(2026, 5, 11, 0, 5, 0).getTime();
+      const historyDayStart: number = startOfDay(new Date(2026, 5, 3, 0, 0, 0).getTime());
+      expect(shouldFollowToday(historyDayStart, tick, now)).assertFalse();
+    });
+
+    it('shouldFollowToday_false_when_viewing_a_history_day_within_the_same_day', 0, () => {
+      const tick: number = new Date(2026, 5, 10, 9, 0, 0).getTime();
+      const now: number = new Date(2026, 5, 10, 18, 0, 0).getTime();
+      const historyDayStart: number = startOfDay(new Date(2026, 5, 3, 0, 0, 0).getTime());
+      expect(shouldFollowToday(historyDayStart, tick, now)).assertFalse();
     });
   });
 }

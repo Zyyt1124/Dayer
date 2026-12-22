@@ -126,10 +126,26 @@ export default function taskProgressTest() {
       expect(r.remainingMinutes).assertEqual(40);
     });
 
-    it('calcProgress_clock_rollback_clamps_to_zero', 0, () => {
-      // 用户把系统时间往回拨：now 早于开始时间。夹紧到 0，
-      // 不能让「已用」变成负数、也不能让 percent 变成负数
+    it('calcProgress_clock_rollback_is_its_own_stage', 0, () => {
+      // 用户把系统时间往回拨：now 早于开始时间。不能静默夹成「已用 0 分钟、还在跑」——
+      // 那看起来像计时被重置了，用户无从知道数字为什么不动。三个数一律给 0，
+      // 由界面用 CLOCK_BACKWARD 解释原因并提供「按现在重新计时」。
       const r: ProgressResult = calcProgress(60, T0, T0 - 5 * MINUTE);
+      expect(r.stage).assertEqual(ProgressStage.CLOCK_BACKWARD);
+      expect(r.elapsedMinutes).assertEqual(0);
+      expect(r.remainingMinutes).assertEqual(0);
+      expect(r.percent).assertEqual(0);
+    });
+
+    it('calcProgress_one_ms_before_start_is_clock_backward', 0, () => {
+      // 边界：差 1 毫秒也算起点在未来，不能因为不足一分钟就放回 RUNNING
+      const r: ProgressResult = calcProgress(60, T0, T0 - 1);
+      expect(r.stage).assertEqual(ProgressStage.CLOCK_BACKWARD);
+    });
+
+    it('calcProgress_exactly_at_start_is_running_not_backward', 0, () => {
+      // 另一侧边界：now 正好等于开始时间仍算正常计时（已用 0 分钟、还剩满额）
+      const r: ProgressResult = calcProgress(60, T0, T0);
       expect(r.stage).assertEqual(ProgressStage.RUNNING);
       expect(r.elapsedMinutes).assertEqual(0);
       expect(r.remainingMinutes).assertEqual(60);
@@ -182,6 +198,14 @@ export default function taskProgressTest() {
       // 只有它一个在跑时还是要给出来，否则用户在这个列表页上完全看不到它正在计时
       const noBaseline: Task = running(1, 0, T0);
       expect(pickedId([noBaseline], T0)).assertEqual(1);
+    });
+
+    it('most_urgent_prefers_a_clock_backward_task_over_a_baseline_less_one', 0, () => {
+      // 时钟异常的任务虽然数字不可信，但它至少有预估可对照，
+      // 而且要抢到卡片展示位才能让用户点进去看到原因和「重新计时」。
+      const backward: Task = running(1, 60, T0 + 5 * MINUTE);
+      const noBaseline: Task = running(2, 0, T0);
+      expect(pickedId([noBaseline, backward], T0)).assertEqual(1);
     });
   });
 }

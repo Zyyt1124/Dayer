@@ -481,6 +481,18 @@
       "value": "知道了"
     },
     {
+      "name": "progress_clock_backward_hint",
+      "value": "设备时间被调过，现在早于开始时间，本次计时可能不准"
+    },
+    {
+      "name": "progress_unavailable",
+      "value": "—"
+    },
+    {
+      "name": "action_restart_timing",
+      "value": "按现在重新计时"
+    },
+    {
       "name": "stats_title",
       "value": "统计"
     },
