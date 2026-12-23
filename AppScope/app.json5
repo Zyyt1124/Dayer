@@ -1,7 +1,7 @@
 {
   "app": {
-    "bundleName": "com.example.dayer",
-    "vendor": "example",
+    "bundleName": "com.ZyyandYyf.dayer",
+    "vendor": "Zhuyiyan",
     "versionCode": 1000000,
     "versionName": "1.0.0",
     "buildVersion": "1",
