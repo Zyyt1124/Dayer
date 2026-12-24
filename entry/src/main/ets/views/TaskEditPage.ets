@@ -31,6 +31,7 @@ import {
 } from '../common/TagRules';
 import { parseIntOrDefault, SettingKeys } from '../common/AppSettings';
 import { ROUTE_TAGS, TaskRouteParam } from '../model/RouteName';
+import { coldStartBias } from '../common/ReferenceClass';
 
 const TAG: string = 'TaskEditPage';
 /** 与 resources 里的 error_title_too_long 文案保持一致 */
@@ -164,10 +165,19 @@ export struct TaskEditPage {
   private appliedSuggestion: string = '';
 
   @State biasReady: boolean = false;
+  /** 当前参考倍率是否来自用户自己的历史（false = 通用起步参考） */
+  @State biasPersonal: boolean = true;
   @State biasSampleCount: number = 0;
   /** 中位倍率的十分位整数（1.4 倍存 14），避免 @State 里放浮点 */
   @State biasRatioTenths: number = 10;
   @State biasSuggested: number = 0;
+  /** 按四分位换算出「实际耗时多数落在」区间（分钟）；样本不足时为 0 */
+  @State biasLowMinutes: number = 0;
+  @State biasHighMinutes: number = 0;
+  /** 事前预警：0 无 / 1 偏乐观（容易超时）/ 2 偏保守（留得太多） */
+  @State biasWarnKind: number = 0;
+  @State biasLowRatio: number = 1;
+  @State biasHighRatio: number = 1;
 
   /**
    * 用户对当前这条建议的表态：0 未表态 / 1 采纳 / 2 驳回。
@@ -414,12 +424,63 @@ export struct TaskEditPage {
    * 挪过去会让那批单测成片红（理由同时写在 infer/Index.ets 的头注释里）。
    */
   private refreshBias(): void {
-    const result: BiasResult = this.biasFromNativeOrFallback();
+    let result: BiasResult = this.biasFromNativeOrFallback();
+    // 自己的同类样本不足 3 条时，先用通用起步参考撑住核心体验，
+    // 并在界面上标清楚「不是个人数据」；记录够了自动换回个人历史。
+    let personal: boolean = result.ready;
+    if (!result.ready) {
+      result = coldStartBias(this.categoryId);
+      personal = false;
+    }
     this.bias = result;
     this.biasReady = result.ready;
+    this.biasPersonal = personal;
     this.biasSampleCount = result.sampleCount;
     this.biasRatioTenths = Math.round(result.medianRatio * 10);
     this.biasSuggested = suggestedMinutes(this.baseMinutes, result);
+    this.biasLowRatio = result.ratioLow;
+    this.biasHighRatio = result.ratioHigh;
+    const base: number = this.baseMinutes;
+    if (result.ready && base > 0) {
+      this.biasLowMinutes = Math.max(1, Math.round(base * result.ratioLow));
+      this.biasHighMinutes = Math.max(1, Math.round(base * result.ratioHigh));
+      // 与复盘建议的漂移阈值对齐：十倍位 >=12 说明通常超时，<=8 说明通常用不了这么久
+      const tenths: number = Math.round(result.medianRatio * 10);
+      if (tenths >= 12) {
+        this.biasWarnKind = 1;
+      } else if (tenths <= 8) {
+        this.biasWarnKind = 2;
+      } else {
+        this.biasWarnKind = 0;
+      }
+    } else {
+      this.biasLowMinutes = 0;
+      this.biasHighMinutes = 0;
+      this.biasWarnKind = 0;
+    }
+  }
+
+  /** 把倍率映射到 0.5x ~ 2.0x 的区间条位置（百分比整数） */
+  private ratioToPct(ratio: number): number {
+    const minRatio: number = 0.5;
+    const maxRatio: number = 2.0;
+    const clamped: number = ratio < minRatio ? minRatio : (ratio > maxRatio ? maxRatio : ratio);
+    return Math.round((clamped - minRatio) / (maxRatio - minRatio) * 100);
+  }
+
+  private bandLeftPct(): string {
+    return Math.min(100, this.ratioToPct(this.biasLowRatio)).toString() + '%';
+  }
+
+  private bandWidthPct(): string {
+    const width: number = Math.max(4, this.ratioToPct(this.biasHighRatio) - this.ratioToPct(this.biasLowRatio));
+    return Math.min(100 - Math.min(100, this.ratioToPct(this.biasLowRatio)), width).toString() + '%';
+  }
+
+  private bandRightPct(): string {
+    const left: number = Math.min(100, this.ratioToPct(this.biasLowRatio));
+    const width: number = Math.max(4, this.ratioToPct(this.biasHighRatio) - this.ratioToPct(this.biasLowRatio));
+    return Math.max(0, 100 - left - width).toString() + '%';
   }
 
   /**
@@ -1096,13 +1157,39 @@ export struct TaskEditPage {
   @Builder
   BiasCard() {
     Column() {
-      Text($r('app.string.coach_reference_title'))
-        .fontSize($r('app.float.font_caption'))
-        .fontColor($r('app.color.text_secondary'))
-        .width('100%')
-        .margin({ bottom: $r('app.float.spacing_small') })
+      Row() {
+        Text($r('app.string.coach_reference_title'))
+          .fontSize($r('app.float.font_caption'))
+          .fontColor($r('app.color.text_secondary'))
+          .layoutWeight(1)
+        Text(this.biasPersonal ? $r('app.string.coach_personal_badge') : $r('app.string.coach_prior_badge'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor(this.biasPersonal ? $r('app.color.accent') : $r('app.color.text_tertiary'))
+      }
+      .width('100%')
+      .margin({ bottom: $r('app.float.spacing_small') })
 
       if (this.biasReady) {
+        // 预测区间条：把「一半情况下实际花多久」画在 0.5x~2.0x 的刻度上
+        Row() {
+          Blank()
+            .width(this.bandLeftPct())
+            .height(8)
+          Row()
+            .width(this.bandWidthPct())
+            .height(8)
+            .backgroundColor($r('app.color.accent'))
+            .borderRadius(4)
+          Blank()
+            .width(this.bandRightPct())
+            .height(8)
+        }
+        .width('100%')
+        .height(8)
+        .backgroundColor($r('app.color.card_background'))
+        .borderRadius(4)
+        .margin({ bottom: $r('app.float.spacing_small') })
+
         Row() {
           Text($r('app.string.coach_ready'))
             .fontSize($r('app.float.font_small'))
@@ -1161,6 +1248,47 @@ export struct TaskEditPage {
         .width('100%')
         .margin({ top: $r('app.float.spacing_xsmall') })
 
+        // 预测区间：不是给一个孤零零的数字，而是告诉你历史分布落在哪
+        if (this.biasLowMinutes > 0 && this.biasHighMinutes > 0) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            Text($r('app.string.coach_range_label'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_secondary'))
+            Text(durationText(this.biasLowMinutes))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+              .margin({ left: $r('app.float.spacing_xsmall'), right: $r('app.float.spacing_xsmall') })
+            Text($r('app.string.coach_range_sep'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_secondary'))
+              .margin({ right: $r('app.float.spacing_xsmall') })
+            Text(durationText(this.biasHighMinutes))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_primary'))
+              .margin({ right: $r('app.float.spacing_xsmall') })
+            Text($r('app.string.coach_range_tail'))
+              .fontSize($r('app.float.font_small'))
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .width('100%')
+          .margin({ top: $r('app.float.spacing_small') })
+        }
+
+        // 事前预警：填的数如果和历史节奏明显不符，当场提醒
+        if (this.biasWarnKind === 1) {
+          Text(this.biasPersonal ? $r('app.string.coach_warn_under') : $r('app.string.coach_prior_warn_under'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.deviation_over'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_small') })
+        } else if (this.biasWarnKind === 2) {
+          Text(this.biasPersonal ? $r('app.string.coach_warn_over') : $r('app.string.coach_prior_warn_over'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.accent'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_small') })
+        }
+
         // 表了态就要看得见。静默记录是本工程最忌讳的那类做法（同「原生没跑必须留日志」）。
         if (this.coachChoice !== CoachOutcome.UNSPECIFIED) {
           Text(this.coachChoice === CoachOutcome.ADOPTED
@@ -1172,11 +1300,19 @@ export struct TaskEditPage {
             .margin({ top: $r('app.float.spacing_small') })
         }
 
-        Text($r('app.string.coach_basis', this.biasSampleCount))
-          .fontSize($r('app.float.font_small'))
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
-          .margin({ top: $r('app.float.spacing_small') })
+        if (this.biasPersonal) {
+          Text($r('app.string.coach_basis', this.biasSampleCount))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_small') })
+        } else {
+          Text($r('app.string.coach_prior_note'))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+            .margin({ top: $r('app.float.spacing_small') })
+        }
       } else {
         Text($r('app.string.coach_not_ready', this.biasSampleCount))
           .fontSize($r('app.float.font_small'))

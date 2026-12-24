@@ -18,6 +18,7 @@ import timelineTest from './Timeline.test';
 import upcomingTest from './Upcoming.test';
 import exportBuilderTest from './ExportBuilder.test';
 import backupCodecTest from './BackupCodec.test';
+import estimatePredictionTest from './EstimatePrediction.test';
 
 export default function testsuite() {
   timeUtilTest();
@@ -40,4 +41,5 @@ export default function testsuite() {
   upcomingTest();
   exportBuilderTest();
   backupCodecTest();
+  estimatePredictionTest();
 }

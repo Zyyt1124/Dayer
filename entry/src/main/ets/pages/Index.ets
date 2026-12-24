@@ -23,6 +23,9 @@ import {
 import { applyAutoStart, applyComplete, isArchiveDue, nextOccurrence } from '../common/TaskFlow';
 import { nextUpcoming, UpcomingInfo, UpcomingKind } from '../common/Upcoming';
 import { timelineTasks } from '../common/Timeline';
+import { ANY_CATEGORY, BiasResult, BiasSample, estimateBias } from '../common/EstimateBias';
+import { FinishPrediction, predictFinish } from '../common/EstimatePrediction';
+import { resolveBias } from '../common/ReferenceClass';
 import { computeStats, StatsResult } from '../common/TaskStats';
 import {
   AUTO_ARCHIVE_OPTIONS,
@@ -41,10 +44,11 @@ import {
   THEME_OPTIONS,
   THEME_SYSTEM
 } from '../common/AppSettings';
-import { durationText } from '../model/TaskConstants';
+import { durationText, ratioText } from '../model/TaskConstants';
 import { Task, TaskStatus } from '../model/Task';
 import {
   ROUTE_BATCH,
+  ROUTE_CALIBRATION,
   ROUTE_SEARCH,
   ROUTE_SETTINGS,
   ROUTE_STATS,
@@ -54,7 +58,7 @@ import {
   ROUTE_TIMELINE,
   TaskRouteParam
 } from '../model/RouteName';
-import { TaskDao } from '../data/TaskDao';
+import { HISTORY_LIMIT, TaskDao } from '../data/TaskDao';
 import { SettingsDao } from '../data/SettingsDao';
 import { TagDao } from '../data/TagDao';
 import { TaskListItem } from '../views/TaskListItem';
@@ -66,6 +70,7 @@ import { TimelinePage } from '../views/TimelinePage';
 import { BatchPage } from '../views/BatchPage';
 import { TagManagePage } from '../views/TagManagePage';
 import { SettingsPage } from '../views/SettingsPage';
+import { CalibrationPage } from '../views/CalibrationPage';
 
 const TAG: string = 'Index';
 
@@ -129,6 +134,8 @@ struct Index {
   /** 是否显示锁屏遮罩（应用启动时若设置过口令则为 true） */
   @State locked: boolean = false;
   @State lockInput: string = '';
+  /** 已完成且有计时的历史样本，用来给进行中任务预测完成时刻 */
+  @State biasSamples: BiasSample[] = [];
   /** 首次启动需要先同意隐私政策（未同意时盖在最上层，不可绕过） */
   @State privacyConsentNeeded: boolean = false;
   /** 是否展开完整隐私政策正文 */
@@ -145,6 +152,17 @@ struct Index {
     // 顺序不能颠倒：reload 依赖 selectedDayStart 已经指向今天
     this.selectedDayStart = startOfDay(this.tick);
     this.loadPreferences();
+    this.loadBiasSamples();
+  }
+
+  private loadBiasSamples(): void {
+    TaskDao.queryCompletedDurations(HISTORY_LIMIT)
+      .then((samples: BiasSample[]) => {
+        this.biasSamples = samples;
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `load bias samples failed: ${err.code} ${err.message}`);
+      });
   }
 
   /** 读主题 / 自动开始 / 自动归档 / 开始提醒提前量 / 应用锁口令，然后刷新列表 */
@@ -357,6 +375,8 @@ struct Index {
         }
         this.tasks = this.applyAutomation(rows, Date.now());
         this.loaded = true;
+        // 建议/预测依赖历史样本；任务变化后顺便刷新一次样本
+        this.loadBiasSamples();
         // 用户从详情页点「开始」再返回时，进行中的任务是在这次 reload 之后才出现的。
         // 只在 onPageShow 里判断会漏掉这一路，导致卡片要等下次切页面才出来。
         this.syncTicker();
@@ -514,6 +534,60 @@ struct Index {
   private upcomingMinutes(): number {
     const info: UpcomingInfo | null = this.upcomingInfo();
     return info === null ? 0 : info.minutesLeft;
+  }
+
+  /** 给首页焦点任务预测完成时刻：个人历史够用就用个人倍率，否则用通用起步参考 */
+  private focusPrediction(): FinishPrediction | null {
+    const task: Task | null = this.focusTask();
+    if (task === null) {
+      return null;
+    }
+    const resolved = resolveBias(this.biasSamples, task.categoryId);
+    return predictFinish(task.actualStartTime, task.estimatedMinutes, resolved.result);
+  }
+
+  private focusForecastPrefix(): Resource {
+    const task: Task | null = this.focusTask();
+    if (task !== null && resolveBias(this.biasSamples, task.categoryId).personal) {
+      return $r('app.string.forecast_prefix_personal');
+    }
+    return $r('app.string.forecast_prefix_prior');
+  }
+
+  private focusForecastTime(): string {
+    const p: FinishPrediction | null = this.focusPrediction();
+    if (p === null) {
+      return '';
+    }
+    const full: string = formatDateTime(p.predictedEnd);
+    return full.length >= 16 ? full.substring(11, 16) : full;
+  }
+
+  private focusForecastDelta(): Resource {
+    const p: FinishPrediction | null = this.focusPrediction();
+    if (p === null || p.deltaMinutes === 0) {
+      return $r('app.string.forecast_same');
+    }
+    if (p.deltaMinutes > 0) {
+      return $r('app.string.forecast_late', p.deltaMinutes);
+    }
+    return $r('app.string.forecast_early', Math.abs(p.deltaMinutes));
+  }
+
+  private overallBias(): BiasResult {
+    return estimateBias(this.biasSamples, ANY_CATEGORY);
+  }
+
+  private overallBiasReady(): boolean {
+    return this.overallBias().ready;
+  }
+
+  private overallBiasTenths(): number {
+    return Math.round(this.overallBias().medianRatio * 10);
+  }
+
+  private overallBiasSamples(): number {
+    return this.overallBias().sampleCount;
   }
 
   private focusIsOver(): boolean {
@@ -708,6 +782,10 @@ struct Index {
     this.pathStack.pushPathByName(ROUTE_SETTINGS, new TaskRouteParam(0));
   }
 
+  private openCalibration(): void {
+    this.pathStack.pushPathByName(ROUTE_CALIBRATION, new TaskRouteParam(0));
+  }
+
   /**
    * 路由表。每个分支必须只有一个根节点，且**不能给这些自定义组件挂任何属性或事件**
    * （官方 navDestination 文档：否则只会显示空白内容）。
@@ -780,6 +858,8 @@ struct Index {
           this.loadPreferences();
         }
       })
+    } else if (name === ROUTE_CALIBRATION) {
+      CalibrationPage()
     }
   }
 
@@ -975,6 +1055,33 @@ struct Index {
           }
           .width('100%')
           .margin({ top: $r('app.float.spacing_small') })
+
+          // 按你历史节奏预测的完成时刻（样本不足时不显示）
+          if (this.focusPrediction() !== null) {
+            Column() {
+              Row() {
+                Text(this.focusForecastPrefix())
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.text_secondary'))
+                Text(this.focusForecastTime())
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.accent'))
+                  .margin({ left: $r('app.float.spacing_xsmall'), right: $r('app.float.spacing_xsmall') })
+                Text($r('app.string.progress_forecast_suffix'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              Text(this.focusForecastDelta())
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .margin({ top: $r('app.float.spacing_xsmall') })
+          }
         }
       }
       .width('100%')
@@ -1150,6 +1257,55 @@ struct Index {
     .scrollBar(BarState.Off)
   }
 
+  /** 首页估时校准条：让核心差异化在打开 App 第一眼就看得见 */
+  @Builder
+  HomeCalibration() {
+    Row() {
+      Column() {
+        Text($r('app.string.home_calibration_title'))
+          .fontSize($r('app.float.font_small'))
+          .fontColor($r('app.color.accent'))
+          .margin({ bottom: $r('app.float.spacing_xsmall') })
+        if (this.overallBiasReady()) {
+          Row() {
+            Text($r('app.string.home_calibration_ready'))
+              .fontSize($r('app.float.font_caption'))
+              .fontColor($r('app.color.text_primary'))
+            Text(ratioText(this.overallBiasTenths()))
+              .fontSize($r('app.float.font_body'))
+              .fontColor($r('app.color.accent'))
+              .margin({ left: $r('app.float.spacing_xsmall') })
+          }
+          .width('100%')
+          Text($r('app.string.home_calibration_basis', this.overallBiasSamples()))
+            .fontSize($r('app.float.font_small'))
+            .fontColor($r('app.color.text_tertiary'))
+            .margin({ top: $r('app.float.spacing_xsmall') })
+        } else {
+          Text($r('app.string.home_calibration_empty'))
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_secondary'))
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Text($r('app.string.home_calibration_view'))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.accent'))
+        .margin({ left: $r('app.float.spacing_small') })
+    }
+    .width('100%')
+    .padding($r('app.float.spacing_large'))
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius($r('app.float.radius_card'))
+    .alignItems(VerticalAlign.Center)
+    .margin({ bottom: $r('app.float.spacing_medium') })
+    .onClick(() => {
+      this.openCalibration();
+    })
+  }
+
   /** 即将开始 / 即将截止提示条（应用内提醒，不依赖系统通知） */
   @Builder
   UpcomingBanner() {
@@ -1208,6 +1364,13 @@ struct Index {
         .padding({ right: $r('app.float.spacing_medium') })
         .onClick(() => {
           this.openTags();
+        })
+      Text($r('app.string.entry_calibration'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .padding({ right: $r('app.float.spacing_medium') })
+        .onClick(() => {
+          this.openCalibration();
         })
       Text($r('app.string.entry_settings'))
         .fontSize($r('app.float.font_caption'))
@@ -1437,6 +1600,7 @@ struct Index {
       Column() {
         if (this.isToday()) {
           this.QuickEntries()
+          this.HomeCalibration()
           this.UpcomingBanner()
         }
 

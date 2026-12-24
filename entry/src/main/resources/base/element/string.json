@@ -1370,27 +1370,223 @@
     },
     {
       "name": "welcome_subtitle",
-      "value": "它不是普通的待办清单，而是一个「估时校准」工具"
+      "value": "会预测完成时刻、告诉你估时准不准的「估时校准」工具"
     },
     {
       "name": "welcome_point_1",
-      "value": "事前估时参考：建任务时，根据你同类任务的历史中位倍率，给出建议预留时长"
+      "value": "事前预测区间：建任务时按你的历史告诉你「多数情况下要花多久、最慢可能到多少」，估得离谱会当场提醒"
     },
     {
       "name": "welcome_point_2",
-      "value": "预计 vs 实际：每次做完自动对比，标出估得准还是估低了、估高了"
+      "value": "进行中预测完成时刻：按你的历史节奏预测几点能做完，不用等超时了才知道"
     },
     {
       "name": "welcome_point_3",
-      "value": "建议闭环：采纳或驳回都会记录，统计页对照「采纳后 vs 不采纳时」的倍率"
+      "value": "采纳/驳回都会记录，统计页对照「采纳后 vs 不采纳时」的倍率，看建议到底有没有用"
     },
     {
       "name": "welcome_point_4",
-      "value": "统计复盘、每日时间轴、番茄钟、批量管理、成就、本地备份、数据全在本机不联网"
+      "value": "独立的「估时校准报告」：整体估时性格 + 按任务大小/分类看偏差；没有历史时先用通用参考类起步"
     },
     {
       "name": "welcome_start",
       "value": "开始使用"
+    },
+    {
+      "name": "coach_range_label",
+      "value": "你这类任务的实际耗时，多数落在"
+    },
+    {
+      "name": "coach_range_sep",
+      "value": "~"
+    },
+    {
+      "name": "coach_range_tail",
+      "value": "之间"
+    },
+    {
+      "name": "coach_warn_under",
+      "value": "注意：你以往这类任务通常会超时，建议按推荐值预留"
+    },
+    {
+      "name": "coach_warn_over",
+      "value": "你以往这类任务通常用不了这么久，可以适当缩短预估"
+    },
+    {
+      "name": "progress_forecast_prefix",
+      "value": "按你以往的节奏，预计"
+    },
+    {
+      "name": "progress_forecast_suffix",
+      "value": "左右完成"
+    },
+    {
+      "name": "forecast_late",
+      "value": "比你的预估晚约 %d 分钟"
+    },
+    {
+      "name": "forecast_early",
+      "value": "比你的预估早约 %d 分钟"
+    },
+    {
+      "name": "forecast_same",
+      "value": "和你估的时间差不多"
+    },
+    {
+      "name": "entry_calibration",
+      "value": "校准"
+    },
+    {
+      "name": "calibration_title",
+      "value": "估时校准报告"
+    },
+    {
+      "name": "calib_intro",
+      "value": "把你历史里所有「已完成且有计时」的任务拿来算一遍：实际耗时 ÷ 预计耗时 的中位倍率。大于 1 说明你容易估乐观，小于 1 说明你偏保守。"
+    },
+    {
+      "name": "calib_overall_title",
+      "value": "整体估时体检"
+    },
+    {
+      "name": "calib_ratio_label",
+      "value": "整体中位倍率"
+    },
+    {
+      "name": "calib_sample_count",
+      "value": "%d 条样本"
+    },
+    {
+      "name": "calib_basis",
+      "value": "基于 %d 条已完成且有计时的任务"
+    },
+    {
+      "name": "calib_not_ready",
+      "value": "样本还不够（至少需要 3 条），完成几条带计时的任务后再来看看"
+    },
+    {
+      "name": "calib_trait_label",
+      "value": "你的估时风格"
+    },
+    {
+      "name": "calib_trait_optimistic",
+      "value": "整体偏乐观：你估的时间往往不太够用"
+    },
+    {
+      "name": "calib_trait_conservative",
+      "value": "整体偏保守：你通常留了比较多余量"
+    },
+    {
+      "name": "calib_trait_accurate",
+      "value": "比较准：你的预估大体靠谱"
+    },
+    {
+      "name": "calib_trait_unknown",
+      "value": "还不能下结论"
+    },
+    {
+      "name": "calib_bucket_title",
+      "value": "按任务大小看"
+    },
+    {
+      "name": "calib_bucket_short",
+      "value": "短任务（30 分钟以内）"
+    },
+    {
+      "name": "calib_bucket_medium",
+      "value": "中等任务（31–90 分钟）"
+    },
+    {
+      "name": "calib_bucket_long",
+      "value": "长任务（90 分钟以上）"
+    },
+    {
+      "name": "calib_category_title",
+      "value": "按分类看"
+    },
+    {
+      "name": "calib_advice_title",
+      "value": "校准建议"
+    },
+    {
+      "name": "calib_advice_optimistic",
+      "value": "你整体容易低估，下次填预计耗时时先按自己的数多留一点，或者直接点编辑页的「用这个数」。"
+    },
+    {
+      "name": "calib_advice_conservative",
+      "value": "你整体留的余量偏多，可以适当把预估收紧一些；如果实际经常提前完成，说明可以更自信一点。"
+    },
+    {
+      "name": "calib_advice_accurate",
+      "value": "你目前的预估比较靠谱，继续保持计时记录、积累更多样本。"
+    },
+    {
+      "name": "calib_advice_not_ready",
+      "value": "多完成几条带计时的任务，这里就会给出属于你的校准建议。"
+    },
+    {
+      "name": "calib_no_data",
+      "value": "样本还不够"
+    },
+    {
+      "name": "calib_ratio_short",
+      "value": "倍率"
+    },
+    {
+      "name": "calib_source_note",
+      "value": "数据来源：所有已完成且有计时的任务（每个分类最多取最近 50 条）"
+    },
+    {
+      "name": "coach_prior_badge",
+      "value": "通用起步参考"
+    },
+    {
+      "name": "coach_personal_badge",
+      "value": "基于你的历史"
+    },
+    {
+      "name": "coach_prior_note",
+      "value": "还不是你的个人数据：先按通用起步参考起步，攒够 3 条同类任务后自动换成你自己的倍率"
+    },
+    {
+      "name": "forecast_prefix_personal",
+      "value": "按你的历史节奏，预计"
+    },
+    {
+      "name": "forecast_prefix_prior",
+      "value": "按起步参考，预计"
+    },
+    {
+      "name": "calib_axis_hint",
+      "value": "区间条：越靠右说明实际耗时相对预估越长（偏乐观），越靠左越保守"
+    },
+    {
+      "name": "home_calibration_title",
+      "value": "估时校准"
+    },
+    {
+      "name": "home_calibration_ready",
+      "value": "你的整体估时中位倍率"
+    },
+    {
+      "name": "home_calibration_basis",
+      "value": "基于 %d 条已完成且有计时的记录"
+    },
+    {
+      "name": "home_calibration_empty",
+      "value": "完成 3 条带计时的任务，这里就会算出你的估时风格"
+    },
+    {
+      "name": "home_calibration_view",
+      "value": "校准报告 ›"
+    },
+    {
+      "name": "coach_prior_warn_under",
+      "value": "注意：这类任务多数会超出预估，建议按推荐值预留"
+    },
+    {
+      "name": "coach_prior_warn_over",
+      "value": "这类任务通常用不了这么久，可以适当缩短预估"
     }
   ]
 }

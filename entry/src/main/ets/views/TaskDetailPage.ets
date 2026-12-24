@@ -23,7 +23,10 @@ import { RepeatRule, Task, TaskStatus } from '../model/Task';
 import { Tag } from '../model/Tag';
 import { TagDao } from '../data/TagDao';
 import { ROUTE_TASK_EDIT, TaskRouteParam } from '../model/RouteName';
-import { TaskDao } from '../data/TaskDao';
+import { HISTORY_LIMIT, TaskDao } from '../data/TaskDao';
+import { BiasSample } from '../common/EstimateBias';
+import { FinishPrediction, predictFinish } from '../common/EstimatePrediction';
+import { resolveBias } from '../common/ReferenceClass';
 
 const TAG: string = 'TaskDetailPage';
 
@@ -92,6 +95,8 @@ export struct TaskDetailPage {
    * `Date.now()` —— 那样这次渲染读不到任何 @State，依赖追踪断掉，分钟数会停在首帧。
    */
   @State now: number = 0;
+  /** 已完成且有计时的历史样本，用于预测进行中任务的完成时刻 */
+  @State biasSamples: BiasSample[] = [];
   /** 计时器句柄，-1 表示没开（setInterval 的 id 从 0 起） */
   private tickerId: number = -1;
 
@@ -109,6 +114,53 @@ export struct TaskDetailPage {
   aboutToAppear(): void {
     this.now = Date.now();
     this.load();
+    this.loadBiasSamples();
+  }
+
+  private loadBiasSamples(): void {
+    TaskDao.queryCompletedDurations(HISTORY_LIMIT)
+      .then((samples: BiasSample[]) => {
+        this.biasSamples = samples;
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `load bias samples failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  /** 按该分类历史中位倍率预测完成时刻；样本不足返回 null */
+  private prediction(): FinishPrediction | null {
+    if (this.estimatedMinutes <= 0 || this.actualStartTime <= 0) {
+      return null;
+    }
+    const resolved = resolveBias(this.biasSamples, this.task.categoryId);
+    return predictFinish(this.actualStartTime, this.estimatedMinutes, resolved.result);
+  }
+
+  private forecastPrefix(): Resource {
+    if (resolveBias(this.biasSamples, this.task.categoryId).personal) {
+      return $r('app.string.forecast_prefix_personal');
+    }
+    return $r('app.string.forecast_prefix_prior');
+  }
+
+  private forecastTime(): string {
+    const p: FinishPrediction | null = this.prediction();
+    if (p === null) {
+      return '';
+    }
+    const full: string = formatDateTime(p.predictedEnd);
+    return full.length >= 16 ? full.substring(11, 16) : full;
+  }
+
+  private forecastDelta(): Resource {
+    const p: FinishPrediction | null = this.prediction();
+    if (p === null || p.deltaMinutes === 0) {
+      return $r('app.string.forecast_same');
+    }
+    if (p.deltaMinutes > 0) {
+      return $r('app.string.forecast_late', p.deltaMinutes);
+    }
+    return $r('app.string.forecast_early', Math.abs(p.deltaMinutes));
   }
 
   aboutToDisappear(): void {
@@ -643,6 +695,33 @@ export struct TaskDetailPage {
             .backgroundColor($r('app.color.tag_background'))
             .width('100%')
             .margin({ top: $r('app.float.spacing_large') })
+
+          // 按你历史节奏预测的完成时刻（样本不足时不显示）
+          if (this.prediction() !== null) {
+            Column() {
+              Row() {
+                Text(this.forecastPrefix())
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.text_secondary'))
+                Text(this.forecastTime())
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.accent'))
+                  .margin({ left: $r('app.float.spacing_xsmall'), right: $r('app.float.spacing_xsmall') })
+                Text($r('app.string.progress_forecast_suffix'))
+                  .fontSize($r('app.float.font_small'))
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              Text(this.forecastDelta())
+                .fontSize($r('app.float.font_small'))
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .margin({ top: $r('app.float.spacing_small') })
+          }
         }
       }
     }

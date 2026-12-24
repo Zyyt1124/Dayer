@@ -30,6 +30,8 @@ export const ROUTE_BATCH: string = 'Batch';
 export const ROUTE_TAGS: string = 'TagManage';
 /** 设置 */
 export const ROUTE_SETTINGS: string = 'Settings';
+/** 估时校准报告 */
+export const ROUTE_CALIBRATION: string = 'Calibration';
 
 /** 跳转参数只带 id，目标页自己去 DAO 查最新数据，避免在栈上传递会过期的对象快照 */
 export class TaskRouteParam {
