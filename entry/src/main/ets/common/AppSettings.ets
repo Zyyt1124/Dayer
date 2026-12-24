@@ -11,6 +11,10 @@ export class SettingKeys {
   static readonly REMINDER_LEAD: string = 'reminder_lead';
   static readonly HOME_VIEW: string = 'home_view';
   static readonly LOCK_HASH: string = 'lock_hash';
+  /** 首次启动隐私政策同意标记：'1' 已同意 */
+  static readonly PRIVACY_AGREED: string = 'privacy_agreed';
+  /** 首次启动功能介绍是否已看过：'1' 已看 */
+  static readonly WELCOME_SEEN: string = 'welcome_seen';
   // 草稿：新建任务页的各个字段，全部带 draft_ 前缀
   static readonly DRAFT_ACTIVE: string = 'draft_active';
   static readonly DRAFT_TITLE: string = 'draft_title';

@@ -1,5 +1,5 @@
 import { BusinessError } from '@kit.BasicServicesKit';
-import { ConfigurationConstant } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { showToast } from '../common/Feedback';
 import { Logger } from '../common/Logger';
 import {
@@ -129,6 +129,12 @@ struct Index {
   /** 是否显示锁屏遮罩（应用启动时若设置过口令则为 true） */
   @State locked: boolean = false;
   @State lockInput: string = '';
+  /** 首次启动需要先同意隐私政策（未同意时盖在最上层，不可绕过） */
+  @State privacyConsentNeeded: boolean = false;
+  /** 是否展开完整隐私政策正文 */
+  @State showPolicyText: boolean = false;
+  /** 同意隐私政策后首次进入，展示一次功能介绍（突出不是普通待办） */
+  @State welcomeNeeded: boolean = false;
   /** 偏好是否已加载过：区分「冷启动该上锁」与「刚从设置页改完返回」 */
   private prefsLoaded: boolean = false;
 
@@ -145,7 +151,8 @@ struct Index {
   private loadPreferences(): void {
     const keys: string[] = [
       SettingKeys.THEME, SettingKeys.AUTO_START, SettingKeys.AUTO_ARCHIVE_DAYS,
-      SettingKeys.REMINDER_LEAD, SettingKeys.LOCK_HASH, SettingKeys.HOME_VIEW
+      SettingKeys.REMINDER_LEAD, SettingKeys.LOCK_HASH, SettingKeys.HOME_VIEW,
+      SettingKeys.PRIVACY_AGREED, SettingKeys.WELCOME_SEEN
     ];
     const firstLoad: boolean = !this.prefsLoaded;
     SettingsDao.getMany(keys)
@@ -162,6 +169,12 @@ struct Index {
           HOME_VIEW_OPTIONS, HOME_VIEW_LIST);
         if (firstLoad && this.lockHash.length > 0) {
           this.locked = true;
+        }
+        if (firstLoad && v[6] !== '1') {
+          // 首次启动（或从未同意过）：先弹隐私政策，不能直接进主界面
+          this.privacyConsentNeeded = true;
+        } else if (firstLoad && v[7] !== '1') {
+          this.welcomeNeeded = true;
         }
         this.prefsLoaded = true;
         this.reload();
@@ -219,6 +232,48 @@ struct Index {
     } else {
       showToast(this.getUIContext(), $r('app.string.toast_lock_wrong'));
     }
+  }
+
+  /** 同意隐私政策：记录标记并继续（首次进入再接功能介绍） */
+  private agreePrivacy(): void {
+    this.privacyConsentNeeded = false;
+    this.showPolicyText = false;
+    SettingsDao.set(SettingKeys.PRIVACY_AGREED, '1').catch((err: BusinessError) => {
+      Logger.warn(TAG, `save privacy agreed failed: ${err.code} ${err.message}`);
+    });
+    SettingsDao.get(SettingKeys.WELCOME_SEEN)
+      .then((seen: string) => {
+        if (seen !== '1') {
+          this.welcomeNeeded = true;
+        }
+      })
+      .catch((err: BusinessError) => {
+        Logger.warn(TAG, `read welcome seen failed: ${err.code} ${err.message}`);
+      });
+  }
+
+  /** 不同意隐私政策：提示后退出应用（不进入主界面） */
+  private declinePrivacy(): void {
+    showToast(this.getUIContext(), $r('app.string.privacy_need_agree'));
+    try {
+      const ctx: Context | undefined = this.getUIContext().getHostContext();
+      if (ctx !== undefined) {
+        const abilityCtx: common.UIAbilityContext = ctx as common.UIAbilityContext;
+        abilityCtx.terminateSelf().catch((err: BusinessError) => {
+          Logger.warn(TAG, `terminateSelf failed: ${err.code} ${err.message}`);
+        });
+      }
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      Logger.warn(TAG, `declinePrivacy failed: ${e.code} ${e.message}`);
+    }
+  }
+
+  private finishWelcome(): void {
+    this.welcomeNeeded = false;
+    SettingsDao.set(SettingKeys.WELCOME_SEEN, '1').catch((err: BusinessError) => {
+      Logger.warn(TAG, `save welcome seen failed: ${err.code} ${err.message}`);
+    });
   }
 
   aboutToDisappear(): void {
@@ -1199,6 +1254,183 @@ struct Index {
     .backgroundColor($r('app.color.page_background'))
   }
 
+  /** 隐私政策正文（无参 @Builder，直接读资源） */
+  @Builder
+  PrivacyPolicyBody() {
+    Column() {
+      Text($r('app.string.privacy_policy_title'))
+        .fontSize($r('app.float.font_subtitle'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p1'))
+        .fontSize($r('app.float.font_small'))
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p2'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p3'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p4'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p5'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p6'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p7'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.privacy_p8'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 首次启动的隐私政策弹窗（显著提示，必须先同意才进入 App） */
+  @Builder
+  PrivacyConsent() {
+    Column() {
+      Text($r('app.string.privacy_consent_title'))
+        .fontSize($r('app.float.font_title'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_medium') })
+      Scroll() {
+        Column() {
+          Text($r('app.string.privacy_consent_summary'))
+            .fontSize($r('app.float.font_caption'))
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .margin({ bottom: $r('app.float.spacing_medium') })
+          if (this.showPolicyText) {
+            this.PrivacyPolicyBody()
+          }
+        }
+        .width('100%')
+        .padding($r('app.float.spacing_large'))
+        .backgroundColor($r('app.color.card_background'))
+        .borderRadius($r('app.float.radius_card'))
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Auto)
+
+      Text(this.showPolicyText ? $r('app.string.filter_panel_hide') : $r('app.string.action_view_privacy'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .margin({ top: $r('app.float.spacing_medium'), bottom: $r('app.float.spacing_small') })
+        .onClick(() => {
+          this.showPolicyText = !this.showPolicyText;
+        })
+
+      Button($r('app.string.privacy_agree'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .margin({ bottom: $r('app.float.spacing_small') })
+        .onClick(() => {
+          this.agreePrivacy();
+        })
+      Button($r('app.string.privacy_disagree'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .backgroundColor($r('app.color.tag_background'))
+        .fontColor($r('app.color.text_secondary'))
+        .onClick(() => {
+          this.declinePrivacy();
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .padding($r('app.float.spacing_xlarge'))
+    .backgroundColor($r('app.color.page_background'))
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  /** 首次进入的功能介绍：一眼说清 Dayer 不是普通待办，而是估时校准工具 */
+  @Builder
+  WelcomeOverlay() {
+    Column() {
+      Text($r('app.string.welcome_title'))
+        .fontSize($r('app.float.font_title'))
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_small') })
+      Text($r('app.string.welcome_subtitle'))
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .width('100%')
+        .margin({ bottom: $r('app.float.spacing_large') })
+
+      Column() {
+        this.WelcomePoint($r('app.string.welcome_point_1'))
+        this.WelcomePoint($r('app.string.welcome_point_2'))
+        this.WelcomePoint($r('app.string.welcome_point_3'))
+        this.WelcomePoint($r('app.string.welcome_point_4'))
+      }
+      .width('100%')
+      .padding($r('app.float.spacing_large'))
+      .backgroundColor($r('app.color.card_background'))
+      .borderRadius($r('app.float.radius_card'))
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      Button($r('app.string.welcome_start'))
+        .width('100%')
+        .height($r('app.float.height_button'))
+        .margin({ top: $r('app.float.spacing_large') })
+        .onClick(() => {
+          this.finishWelcome();
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .padding($r('app.float.spacing_xlarge'))
+    .backgroundColor($r('app.color.page_background'))
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 欢迎页里的单条介绍（入参是永不变化的资源文案，不需要随状态刷新） */
+  @Builder
+  WelcomePoint(text: Resource) {
+    Row() {
+      Text('•')
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.accent'))
+        .margin({ right: $r('app.float.spacing_small') })
+      Text(text)
+        .fontSize($r('app.float.font_caption'))
+        .fontColor($r('app.color.text_secondary'))
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .margin({ bottom: $r('app.float.spacing_medium') })
+  }
+
   build() {
     Stack() {
       Navigation(this.pathStack) {
@@ -1281,8 +1513,12 @@ struct Index {
     .title(this.DaySwitcher)
     .navDestination(this.PageMap)
 
-      if (this.locked) {
+      if (this.privacyConsentNeeded) {
+        this.PrivacyConsent()
+      } else if (this.locked) {
         this.LockScreen()
+      } else if (this.welcomeNeeded) {
+        this.WelcomeOverlay()
       }
     }
     .width('100%')
